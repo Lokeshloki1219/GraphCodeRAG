@@ -6,7 +6,7 @@ A hybrid RAG system that combines **AST-aware code chunking** with **Neo4j knowl
 
 > Built for AI for Engineers (Spring 2026) — Final Project
 
-![Architecture](graphcoderag_architecture_overview.jpg)
+![Architecture](docs/graphcoderag_architecture_overview.jpg)
 
 ---
 

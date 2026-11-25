@@ -44,3 +44,6 @@ GraphCodeRAG_UI_Backend_Specification.md
 GraphCodeRAG_Evaluation_Guide.docx
 UI_DESIGN_SPECIFICATION.md
 EVALUATION_REPORT.md
+
+# === Allow env template ===
+!.env.example
