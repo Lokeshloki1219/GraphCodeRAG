@@ -35,7 +35,7 @@ const CodeViewer = {
         entity_name: node.id,
         entity_type: node.type || 'function',
         line_start: 1, line_end: 1,
-        source_lines: [{num:1, code: `<span class="cm"># Code for ${node.id} (connect backend for full source)</span>`, hl: false}],
+        source_lines: [{num:1, code: `<span class="cm"># Code for ${escapeHTML(node.id)} (connect backend for full source)</span>`, hl: false}],
       });
     }
   },
@@ -63,7 +63,7 @@ const CodeViewer = {
         entity_name: fileInfo.name,
         entity_type: 'module',
         line_start: 1, line_end: 1,
-        source_lines: [{num:1, code: `<span class="cm"># Could not load file: ${fileInfo.path}</span>`, hl: false}],
+        source_lines: [{num:1, code: `<span class="cm"># Could not load file: ${escapeHTML(fileInfo.path)}</span>`, hl: false}],
       });
     }
   },
@@ -90,19 +90,17 @@ const CodeViewer = {
     }
   },
 
-  /** Simple Python syntax highlighter */
+  /** Simple Python syntax highlighter. One pass, so it never re-reads its own HTML. */
   _highlightPython(line) {
-    let s = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    // Comments
-    s = s.replace(/(#.*)$/, '<span class="cm">$1</span>');
-    // Strings (triple-quoted and single/double)
-    s = s.replace(/(""".*?"""|'''.*?'''|"[^"]*"|'[^']*')/g, '<span class="st">$1</span>');
-    // Keywords
-    const kw = /\b(def|class|if|elif|else|for|while|return|import|from|as|with|try|except|finally|raise|yield|async|await|None|True|False|and|or|not|is|in|lambda|pass|break|continue|global|nonlocal)\b/g;
-    s = s.replace(kw, '<span class="kw">$1</span>');
-    // self/cls
-    s = s.replace(/\b(self|cls)\b/g, '<span class="pr">$1</span>');
-    return s;
+    const esc = t => t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const token = /(#.*)|(""".*?"""|'''.*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(def|class|if|elif|else|for|while|return|import|from|as|with|try|except|finally|raise|yield|async|await|None|True|False|and|or|not|is|in|lambda|pass|break|continue|global|nonlocal)\b|\b(self|cls)\b/g;
+    let html = '', last = 0;
+    for (const m of line.matchAll(token)) {
+      const cls = m[1] ? 'cm' : m[2] ? 'st' : m[3] ? 'kw' : 'pr';
+      html += `${esc(line.slice(last, m.index))}<span class="${cls}">${esc(m[0])}</span>`;
+      last = m.index + m[0].length;
+    }
+    return html + esc(line.slice(last));
   },
 
   /** Render code with line numbers and highlighting */

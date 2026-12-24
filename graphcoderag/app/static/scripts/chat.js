@@ -50,20 +50,23 @@ const Chat = {
 
     // Load chat history on init
     Events.on('chat:init', () => this.loadHistory());
-    Events.on('workspace:activated', () => this.loadHistory());
   },
 
   async loadHistory() {
     const data = await API.get('/chat/history');
+    this.renderHistory((data && data.history) || []);
+  },
+
+  renderHistory(history) {
     const msgs = document.getElementById('chat-msgs');
     msgs.innerHTML = '';
     
-    if (data && data.history && data.history.length > 0) {
-      for (const msg of data.history) {
+    if (history.length > 0) {
+      for (const msg of history) {
         if (msg.role === 'user') {
           const userMsg = document.createElement('div');
           userMsg.className = 'msg-u';
-          userMsg.innerHTML = `<div class="msg-u-bub">${this._escapeHTML(msg.content).replace(/`([^`]+)`/g, '<code>$1</code>')}</div>`;
+          userMsg.innerHTML = `<div class="msg-u-bub">${escapeHTML(msg.content).replace(/`([^`]+)`/g, '<code>$1</code>')}</div>`;
           msgs.appendChild(userMsg);
         } else {
           this._renderAIMessage(msg);
@@ -91,8 +94,8 @@ const Chat = {
         const div = document.createElement('div');
         div.style.cssText = 'padding:12px; border:1px solid var(--border-2); border-radius:6px; cursor:pointer; background:var(--bg-1); transition:all 0.2s;';
         div.innerHTML = `
-          <div style="font-weight:600; color:var(--purple); margin-bottom:6px; font-size:11px;">${this._escapeHTML(q.instance_id)}</div>
-          <div style="font-size:12px; color:var(--text-2); white-space:pre-wrap; font-family:var(--font-mono);">${this._escapeHTML(q.problem_statement).substring(0, 300)}...</div>
+          <div style="font-weight:600; color:var(--purple); margin-bottom:6px; font-size:11px;">${escapeHTML(q.instance_id)}</div>
+          <div style="font-size:12px; color:var(--text-2); white-space:pre-wrap; font-family:var(--font-mono);">${escapeHTML(q.problem_statement.substring(0, 300))}...</div>
         `;
         div.onmouseover = () => div.style.borderColor = 'var(--purple)';
         div.onmouseout = () => div.style.borderColor = 'var(--border-2)';
@@ -104,7 +107,7 @@ const Chat = {
         list.appendChild(div);
       });
     } catch (e) {
-      list.innerHTML = `<div style="color:var(--red); font-size:12px; padding:20px;">Error loading: ${e.message}</div>`;
+      list.innerHTML = `<div style="color:var(--red); font-size:12px; padding:20px;">Error loading: ${escapeHTML(e.message)}</div>`;
     }
   },
 
@@ -119,7 +122,7 @@ const Chat = {
     // Append user message
     const userMsg = document.createElement('div');
     userMsg.className = 'msg-u';
-    userMsg.innerHTML = `<div class="msg-u-bub">${this._escapeHTML(text).replace(/`([^`]+)`/g, '<code>$1</code>')}</div>`;
+    userMsg.innerHTML = `<div class="msg-u-bub">${escapeHTML(text).replace(/`([^`]+)`/g, '<code>$1</code>')}</div>`;
     msgs.appendChild(userMsg);
 
     // Clear input
@@ -140,6 +143,7 @@ const Chat = {
     msgs.scrollTop = msgs.scrollHeight;
 
     // Call backend API
+    const askedIn = AppState.activeWorkspaceId;
     const response = await API.post('/chat', {
       message: text,
       mode: AppState.retrievalMode,
@@ -148,6 +152,9 @@ const Chat = {
 
     // Remove loading
     loadingMsg.remove();
+
+    // Another workspace is open now: the server saved the reply in the one that asked
+    if (AppState.activeWorkspaceId !== askedIn) return;
 
     if (response && response.response) {
       this._renderAIMessage(response.response);
@@ -184,20 +191,20 @@ _renderAIMessage(resp) {
     if (typeof DOMPurify !== 'undefined') {
       bodyHTML = DOMPurify.sanitize(rawHTML);
     } else {
-      bodyHTML = `<p>${this._escapeHTML(content)}</p>`;
+      bodyHTML = `<p>${escapeHTML(content)}</p>`;
     }
   } catch {
-    bodyHTML = `<p>${this._escapeHTML(content)}</p>`;
+    bodyHTML = `<p>${escapeHTML(content)}</p>`;
   }
 
   // Handle Ground Truth Side-by-Side (Stacked)
   if (resp.ground_truth) {
     let gtHTML = '';
     try {
-      const gtRawHTML = marked.parse("```python\\n" + resp.ground_truth + "\\n```");
-      gtHTML = typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(gtRawHTML) : `<pre><code>${this._escapeHTML(resp.ground_truth)}</code></pre>`;
+      const gtRawHTML = marked.parse("```diff\n" + resp.ground_truth + "\n```");
+      gtHTML = typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(gtRawHTML) : `<pre><code>${escapeHTML(resp.ground_truth)}</code></pre>`;
     } catch {
-      gtHTML = `<pre><code>${this._escapeHTML(resp.ground_truth)}</code></pre>`;
+      gtHTML = `<pre><code>${escapeHTML(resp.ground_truth)}</code></pre>`;
     }
     
     bodyHTML = `
@@ -235,9 +242,9 @@ _renderAIMessage(resp) {
         connectionLabel = `${s.hops}-hop dependency`;
       }
       
-      return `<div class="chip ${cls}" data-name="${this._escapeHTML(s.name || '')}" data-file="${this._escapeHTML(s.file || '')}">
+      return `<div class="chip ${cls}" data-name="${escapeHTML(s.name || '')}" data-file="${escapeHTML(s.file || '')}">
         <div class="chip-dot" style="background:${dotColor}"></div>
-        ${s.file ? this._escapeHTML(s.file.split('/').pop()) : ''}${s.name ? ':' + this._escapeHTML(s.name) : ''} <span style="opacity:.6; margin-left:4px;">${connectionLabel}</span>
+        ${s.file ? escapeHTML(s.file.split('/').pop()) : ''}${s.name ? ':' + escapeHTML(s.name) : ''} <span style="opacity:.6; margin-left:4px;">${connectionLabel}</span>
       </div>`;
     }).join('') + '</div>';
   }
@@ -285,11 +292,5 @@ _renderAIMessage(resp) {
       const graphNodes = sources.filter(s => s.source === 'graph' || s.source === 'hybrid').map(s => s.name);
       Events.emit('graph:highlight', graphNodes);
     }
-  },
-
-  _escapeHTML(str) {
-    const d = document.createElement('div');
-    d.textContent = str;
-    return d.innerHTML;
   },
 };

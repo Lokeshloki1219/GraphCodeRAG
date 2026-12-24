@@ -9,16 +9,14 @@ Data is persisted to:
         metadata.json     - repo, branch, timestamps, stats
         chat_history.json - full conversation with sources + traces
 
-Neo4j/ChromaDB use workspace-scoped collections/labels so multiple
-repos can coexist in the same database.
+Each workspace has its own FAISS index (ws_{workspace_id}). Neo4j holds one
+project's graph at a time: the one ingested last.
 """
-import os
 import json
-import time
 import hashlib
 from pathlib import Path
 from typing import Dict, List, Optional
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 
 
 # ── Storage directory ──
@@ -37,18 +35,12 @@ class Workspace:
     last_accessed: str = ""
     stats: Dict = field(default_factory=dict)
     chat_history: List[Dict] = field(default_factory=list)
-    chromadb_collection: str = ""  # Scoped collection name
-    neo4j_label_prefix: str = ""   # Scoped label prefix for Neo4j
 
     def __post_init__(self):
         if not self.created_at:
             self.created_at = _now()
         if not self.last_accessed:
             self.last_accessed = _now()
-        if not self.chromadb_collection:
-            self.chromadb_collection = f"ws_{self.workspace_id}"
-        if not self.neo4j_label_prefix:
-            self.neo4j_label_prefix = self.workspace_id
 
 
 class WorkspaceManager:
@@ -115,10 +107,6 @@ class WorkspaceManager:
         """Get workspaces with status 'active'."""
         return [w for w in self.get_all_workspaces() if w.status == "active"]
 
-    def get_history_workspaces(self) -> List[Workspace]:
-        """Get workspaces with status 'history'."""
-        return [w for w in self.get_all_workspaces() if w.status == "history"]
-
     def close_workspace(self, workspace_id: str):
         """Move a workspace to history (preserves data)."""
         if workspace_id in self._workspaces:
@@ -131,34 +119,16 @@ class WorkspaceManager:
                 active = self.get_active_workspaces()
                 self._active_id = active[0].workspace_id if active else None
 
-    def delete_workspace(self, workspace_id: str):
-        """Permanently delete a workspace and its data."""
-        if workspace_id in self._workspaces:
-            del self._workspaces[workspace_id]
-            ws_dir = WORKSPACES_DIR / workspace_id
-            if ws_dir.exists():
-                import shutil
-                shutil.rmtree(ws_dir)
+    def update_chat(self, ws: Workspace, message: dict):
+        """Add a message to a workspace's chat history."""
+        ws.chat_history.append(message)
+        ws.last_accessed = _now()
+        self._save_workspace(ws)
 
-    def update_chat(self, message: dict):
-        """Add a message to the active workspace's chat history."""
-        ws = self.get_active()
-        if ws:
-            ws.chat_history.append(message)
-            ws.last_accessed = _now()
-            self._save_workspace(ws)
-
-    def update_stats(self, stats: dict):
-        """Update the active workspace's stats."""
-        ws = self.get_active()
-        if ws:
-            ws.stats = stats
-            self._save_workspace(ws)
-
-    def get_collection_name(self) -> str:
-        """Get the ChromaDB collection name for the active workspace."""
-        ws = self.get_active()
-        return ws.chromadb_collection if ws else "graphcoderag_default"
+    def update_stats(self, ws: Workspace, stats: dict):
+        """Replace a workspace's stats."""
+        ws.stats = stats
+        self._save_workspace(ws)
 
     # ── Persistence ──
 
@@ -176,8 +146,6 @@ class WorkspaceManager:
             "created_at": ws.created_at,
             "last_accessed": ws.last_accessed,
             "stats": ws.stats,
-            "chromadb_collection": ws.chromadb_collection,
-            "neo4j_label_prefix": ws.neo4j_label_prefix,
         }
         with open(ws_dir / "metadata.json", "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2)
@@ -217,8 +185,6 @@ class WorkspaceManager:
                     last_accessed=meta.get("last_accessed", ""),
                     stats=meta.get("stats", {}),
                     chat_history=chat,
-                    chromadb_collection=meta.get("chromadb_collection", ""),
-                    neo4j_label_prefix=meta.get("neo4j_label_prefix", ""),
                 )
                 self._workspaces[ws.workspace_id] = ws
 
@@ -231,16 +197,6 @@ class WorkspaceManager:
 
             except (json.JSONDecodeError, KeyError):
                 continue
-
-    def to_summary(self) -> dict:
-        """Export a summary for UI rendering."""
-        active = self.get_active_workspaces()
-        history = self.get_history_workspaces()
-        return {
-            "active_id": self._active_id,
-            "active_workspaces": [_ws_summary(w) for w in active],
-            "history_workspaces": [_ws_summary(w) for w in history],
-        }
 
 
 # ── Helpers ──
@@ -255,46 +211,3 @@ def _now() -> str:
     """ISO timestamp."""
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).isoformat()
-
-
-def _ws_summary(ws: Workspace) -> dict:
-    """Compact summary for UI rendering."""
-    repo_name = ws.repo.rstrip("/").split("/")[-1] if "/" in ws.repo else os.path.basename(ws.repo)
-    last_query = ""
-    for msg in reversed(ws.chat_history):
-        if msg.get("role") == "user":
-            content = msg["content"]
-            last_query = content[:35] + "..." if len(content) > 35 else content
-            break
-
-    # Time formatting
-    elapsed = ""
-    try:
-        from datetime import datetime, timezone
-        accessed = datetime.fromisoformat(ws.last_accessed)
-        now = datetime.now(timezone.utc)
-        delta = (now - accessed).total_seconds()
-        if delta < 60:
-            elapsed = "now"
-        elif delta < 3600:
-            elapsed = f"{int(delta/60)}m ago"
-        elif delta < 86400:
-            elapsed = f"{int(delta/3600)}h ago"
-        elif delta < 172800:
-            elapsed = "yesterday"
-        else:
-            elapsed = f"{int(delta/86400)}d ago"
-    except Exception:
-        elapsed = ""
-
-    return {
-        "id": ws.workspace_id,
-        "repo": ws.repo,
-        "repo_name": repo_name,
-        "branch": ws.branch,
-        "time": elapsed,
-        "stats": ws.stats,
-        "last_query": last_query or "No queries yet",
-        "chat_count": len(ws.chat_history),
-        "status": ws.status,
-    }

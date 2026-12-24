@@ -1,7 +1,6 @@
 """
 FAISS Vector Store — High-performance similarity search with embeddings.
 
-Advantages over ChromaDB:
 - Direct control over index type (IndexFlatIP for cosine, IndexIVFFlat for scale)
 - No ORM overhead — raw numpy arrays → FAISS index
 - Faster search on large collections (41K+ chunks)

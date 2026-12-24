@@ -62,7 +62,7 @@ const Modal = {
 
   async _startIngestion() {
     const repoUrl = document.getElementById('input-repo').value.trim();
-    const branch = document.getElementById('input-branch').value.trim() || 'main';
+    const branch = document.getElementById('input-branch').value.trim();
     if (!repoUrl) { Toast.error('Please enter a repository URL'); return; }
 
     const prog = document.getElementById('iprog');
@@ -106,10 +106,9 @@ const Modal = {
       }
     } catch(e) { 
       clearInterval(iv);
-      // Fall through to error handling
       Toast.error(`Ingestion failed: ${e.message}`);
-      this._reset();
     }
+    this._reset();  // API.post returns null on failure and shows the reason itself
   },
 
   _reset() {

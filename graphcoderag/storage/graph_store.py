@@ -20,7 +20,7 @@ Usage:
     store = GraphStore()
     store.store_chunks(chunks)
     store.store_edges(edges)
-    neighbors = store.get_neighbors("my_func", hops=2)
+    neighbors = store.get_neighbors_by_chunk_ids_batch([chunk_id], hops=2)
     store.close()
 """
 from typing import List, Dict, Any, Optional
@@ -122,7 +122,7 @@ class GraphStore:
         - INHERITS: Links to real Class/Function nodes first (any file),
           falls back to ExternalModule for unresolved base classes.
         - CALLS: Still same-file scoped to prevent false positives on common names.
-        - CONTAINS: Method nodes get derived chunk_ids so they're traversable.
+        - CONTAINS: Links existing class and method nodes; never creates nodes.
         - All edge types validated against allowlist to prevent Cypher injection.
 
         Args:
@@ -204,17 +204,12 @@ class GraphStore:
                 )
 
             # ── CONTAINS ─────────────────────────────────────────────────
-            # Methods get derived chunk_ids so they're traversable by graph retrieval
             if contains_batch:
                 session.run(
                     """
                     UNWIND $batch AS edge
-                    MATCH (a {name: edge.source_name, file_path: edge.source_file})
-                    WHERE a.chunk_id IS NOT NULL
-                    MERGE (b:Function {name: edge.target_name, file_path: edge.source_file})
-                    ON CREATE SET b.chunk_type = 'method',
-                                  b.parent_class = edge.source_name,
-                                  b.chunk_id = a.chunk_id + '_' + edge.target_name
+                    MATCH (a:Class {name: edge.source_name, file_path: edge.source_file})
+                    MATCH (b:Function {name: edge.target_name, file_path: edge.source_file})
                     MERGE (a)-[r:CONTAINS]->(b)
                     SET r.line_number = edge.line_number
                     """,
@@ -251,74 +246,13 @@ class GraphStore:
                     batch=inherits_batch,
                 )
 
-    def get_neighbors(
-        self, entity_name: str, hops: int = 2, edge_types: Optional[List[str]] = None
-    ) -> List[Dict[str, Any]]:
-        """
-        Traverse the graph from a starting entity and return neighbors up to N hops.
-
-        Args:
-            entity_name: Name of the starting node.
-            hops: Maximum number of hops (default 2).
-            edge_types: Optional list of edge types to follow.
-                        Default: all types.
-
-        Returns:
-            List of dicts with neighbor info: name, file_path, chunk_id,
-            docstring, distance (hop count).
-        """
-        edge_filter = ""
-        if edge_types:
-            # Fix #1: Validate edge types before interpolation
-            validated = [et for et in edge_types if et in ALLOWED_EDGE_TYPES]
-            if validated:
-                edge_filter = ":" + "|".join(validated)
-
-        query = f"""
-        MATCH (start {{name: $entity_name}})
-        MATCH path = (start)-[{edge_filter}*1..{hops}]-(neighbor)
-        WHERE neighbor <> start
-        RETURN DISTINCT neighbor.name AS name,
-               neighbor.file_path AS file_path,
-               neighbor.chunk_id AS chunk_id,
-               neighbor.docstring AS docstring,
-               neighbor.chunk_type AS chunk_type,
-               length(path) AS distance
-        ORDER BY distance ASC
-        """
-
-        with self.driver.session() as session:
-            result = session.run(query, entity_name=entity_name)
-            return [dict(record) for record in result]
-
-    def get_neighbors_by_chunk_id(
-        self, chunk_id: str, hops: int = 2
-    ) -> List[Dict[str, Any]]:
-        """Traverse graph starting from a specific chunk_id."""
-        query = f"""
-        MATCH (start {{chunk_id: $chunk_id}})
-        MATCH path = (start)-[*1..{hops}]-(neighbor)
-        WHERE neighbor <> start AND neighbor.chunk_id IS NOT NULL
-        RETURN DISTINCT neighbor.name AS name,
-               neighbor.file_path AS file_path,
-               neighbor.chunk_id AS chunk_id,
-               neighbor.docstring AS docstring,
-               neighbor.chunk_type AS chunk_type,
-               length(path) AS distance
-        ORDER BY distance ASC
-        """
-        with self.driver.session() as session:
-            result = session.run(query, chunk_id=chunk_id)
-            return [dict(record) for record in result]
-
     def get_neighbors_by_chunk_ids_batch(
         self, chunk_ids: List[str], hops: int = 2,
         edge_types: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Batch version: traverse graph from MULTIPLE chunk_ids in one query.
 
-        Uses UNWIND to process all seeds in a single Cypher call,
-        replacing the N+1 pattern of calling get_neighbors_by_chunk_id per seed.
+        Uses UNWIND to process all seeds in a single Cypher call.
 
         Args:
             chunk_ids: List of chunk IDs to start traversal from.

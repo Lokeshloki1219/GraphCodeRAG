@@ -21,8 +21,8 @@ const Tabs = {
       tab.dataset.id = w.id;
       tab.innerHTML = `
         <div class="tab-dot" style="background:${w.color || '#7c3aed'}"></div>
-        <span class="tab-name">${w.repo || ''}</span>
-        <span class="tab-branch">${w.branch || 'main'}</span>
+        <span class="tab-name">${escapeHTML(w.repo)}</span>
+        <span class="tab-branch">${escapeHTML(w.branch || 'main')}</span>
         <span class="tab-close">&times;</span>`;
       container.insertBefore(tab, plus);
 

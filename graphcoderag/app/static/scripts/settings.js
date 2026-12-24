@@ -18,7 +18,6 @@ const Settings = {
     try {
       const data = await API.get('/settings');
       if (data) {
-        document.getElementById('setting-vector-backend').value = data.vector_backend || 'faiss';
         document.getElementById('setting-llm-provider').value = data.use_local_llm ? 'local' : 'api';
         document.getElementById('setting-llm-model').value = data.local_llm_model || 'qwen2.5-coder:7b-instruct';
       }
@@ -33,27 +32,12 @@ const Settings = {
 
   async save() {
     const payload = {
-      vector_backend: document.getElementById('setting-vector-backend').value,
       use_local_llm: document.getElementById('setting-llm-provider').value === 'local',
-      local_llm_model: document.getElementById('setting-llm-model').value,
-      use_local_embeddings: true
+      local_llm_model: document.getElementById('setting-llm-model').value.trim()
     };
     
-    try {
-      await API.put('/settings', payload);
-      this.close();
-      // Show toast
-      const toasts = document.getElementById('toasts');
-      const toast = document.createElement('div');
-      toast.className = 'toast show';
-      toast.innerHTML = 'Settings saved successfully.';
-      toasts.appendChild(toast);
-      setTimeout(() => {
-        toast.classList.remove('show');
-        setTimeout(() => toast.remove(), 300);
-      }, 3000);
-    } catch (e) {
-      console.error("Failed to save settings", e);
-    }
+    if (!await API.put('/settings', payload)) return;  // API.put shows the reason
+    this.close();
+    Toast.success('Settings saved successfully.');
   }
 };

@@ -128,10 +128,13 @@ def compute_ndcg_at_k(
     relevant_set = set(relevant_ids)
     top_k = retrieved_ids[:k]
 
-    # DCG: sum of 1/log2(rank+1) for each relevant result
+    # DCG: sum of 1/log2(rank+1), counting each relevant item once. Several chunks
+    # of one file repeat its path, and counting repeats would push NDCG above 1.
     dcg = 0.0
+    unseen = set(relevant_set)
     for i, rid in enumerate(top_k, 1):
-        if rid in relevant_set:
+        if rid in unseen:
+            unseen.remove(rid)
             dcg += 1.0 / math.log2(i + 1)
 
     # Ideal DCG: all relevant items at the top

@@ -22,3 +22,7 @@ const Events = {
   off(evt, fn) { this._h[evt] = (this._h[evt] || []).filter(f => f !== fn); },
   emit(evt, data) { (this._h[evt] || []).forEach(fn => fn(data)); },
 };
+
+/** Make text safe inside HTML, attributes included */
+const escapeHTML = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);

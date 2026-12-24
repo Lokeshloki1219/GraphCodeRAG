@@ -17,7 +17,6 @@ load_dotenv()
 PROJECT_ROOT = Path(__file__).parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 REPOS_DIR = DATA_DIR / "repos"
-SWEBENCH_DIR = DATA_DIR / "swebench"
 
 # === API Keys (from .env file) ===
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -28,10 +27,6 @@ NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
 
-# === ChromaDB Configuration ===
-CHROMA_PERSIST_DIR = str(DATA_DIR / "chroma_db")
-CHROMA_COLLECTION_NAME = "code_chunks"
-
 # === FAISS Configuration ===
 FAISS_INDEX_DIR = str(DATA_DIR / "faiss_index")
 
@@ -41,14 +36,6 @@ FAISS_INDEX_DIR = str(DATA_DIR / "faiss_index")
 # Trained on CoRNStack (21M contrastive pairs) — outperforms models 10x its size
 SFR_EMBEDDING_MODEL = "nomic-ai/CodeRankEmbed"
 SFR_EMBEDDING_DIMENSION = 768
-
-# Legacy: general-purpose model (kept for backward compatibility)
-EMBEDDING_MODEL = "text-embedding-3-small"
-EMBEDDING_DIMENSION = 1536
-USE_LOCAL_EMBEDDINGS = os.getenv("USE_LOCAL_EMBEDDINGS", "false").lower() == "true"
-
-# Vector store backend: "faiss" or "chroma"
-VECTOR_BACKEND = os.getenv("VECTOR_BACKEND", "faiss").lower()
 
 # === LLM Configuration ===
 LLM_MODEL = "claude-sonnet-4-20250514"
@@ -71,7 +58,7 @@ GRAPH_EDGE_FILTER = ["CALLS", "IMPORTS", "INHERITS"]
 # === File Scanner Configuration ===
 EXCLUDED_DIRS = {
     "__pycache__", ".git", ".tox", "node_modules", "venv",
-    ".venv", "env", ".env", "dist", "build", "egg-info",
+    ".venv", "env", ".env", "dist", "build",
     ".mypy_cache", ".pytest_cache"
 }
 EXCLUDED_FILES = {"setup.py", "conftest.py"}

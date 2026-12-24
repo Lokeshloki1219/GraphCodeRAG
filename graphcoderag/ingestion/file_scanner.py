@@ -16,7 +16,8 @@ Usage:
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List
-from graphcoderag.config import EXCLUDED_DIRS, EXCLUDED_FILES, INCLUDE_TEST_FILES
+from urllib.parse import quote
+from graphcoderag.config import EXCLUDED_DIRS, EXCLUDED_FILES, INCLUDE_TEST_FILES, REPOS_DIR
 
 
 @dataclass
@@ -25,6 +26,12 @@ class FileInfo:
     abs_path: str          # Absolute path to the file
     rel_path: str          # Path relative to the repo root
     size_bytes: int        # File size in bytes
+
+
+def clone_dir(repo_url: str, branch: str = "") -> Path:
+    """Folder for a clone. Owner and branch are in the name so two repos never share one."""
+    parts = repo_url.rstrip("/").removesuffix(".git").split("/")[-2:]
+    return REPOS_DIR / "__".join(quote(p, safe="") for p in [*parts, branch or "default"])
 
 
 def scan_repository(repo_path: str) -> List[FileInfo]:
@@ -50,8 +57,9 @@ def scan_repository(repo_path: str) -> List[FileInfo]:
     files: List[FileInfo] = []
 
     for py_file in repo.rglob("*.py"):
-        # Skip excluded directories
-        if any(excluded in py_file.parts for excluded in EXCLUDED_DIRS):
+        # Skip excluded directories (inside the repo only, not in the path above it)
+        if any(part in EXCLUDED_DIRS or part.endswith(".egg-info")
+               for part in py_file.relative_to(repo).parts):
             continue
 
         # Skip excluded files

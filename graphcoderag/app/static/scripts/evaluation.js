@@ -97,55 +97,6 @@ const Evaluation = {
         </div>`;
     }).join('');
 
-    // --- Generation quality section ---
-    let genHTML = '';
-    if (d.generation) {
-      const g = d.generation;
-      const sc = g.scores;
-      const rows = ['rag_hybrid', 'vector_only', 'plain_llm'];
-      const labels = { rag_hybrid: 'RAG + Hybrid', vector_only: 'Vector-Only', plain_llm: 'Plain LLM' };
-      const colors = { rag_hybrid: '#a855f7', vector_only: '#4ade80', plain_llm: '#60a5fa' };
-
-      const genBarsHTML = rows.map(rk => {
-        const s = sc[rk];
-        const pct = (s.avg / 5 * 100).toFixed(0);
-        return `
-          <div class="ev-bar-row">
-            <span class="ev-bar-label">${labels[rk]}</span>
-            <div class="ev-bar-track">
-              <div class="ev-bar-fill" style="width:${pct}%;background:${colors[rk]}"></div>
-            </div>
-            <span class="ev-bar-val">${s.avg.toFixed(2)}/5</span>
-          </div>`;
-      }).join('');
-
-      // Pairwise
-      const pw = g.pairwise;
-      const pwHTML = `
-        <div style="display:flex;gap:16px;margin-top:10px">
-          <div class="ev-pw-card">
-            <div class="ev-pw-title">RAG vs Plain LLM</div>
-            <div class="ev-pw-row"><span class="ev-pw-w">W ${pw.rag_vs_plain.rag_wins}</span> <span class="ev-pw-t">T ${pw.rag_vs_plain.ties}</span> <span class="ev-pw-l">L ${pw.rag_vs_plain.plain_wins}</span></div>
-          </div>
-          <div class="ev-pw-card">
-            <div class="ev-pw-title">RAG vs Vector-Only</div>
-            <div class="ev-pw-row"><span class="ev-pw-w">W ${pw.rag_vs_vector.rag_wins}</span> <span class="ev-pw-t">T ${pw.rag_vs_vector.ties}</span> <span class="ev-pw-l">L ${pw.rag_vs_vector.vector_wins}</span></div>
-          </div>
-        </div>`;
-
-      genHTML = `
-        <div class="ev-section">
-          <h3>Generation Quality — LLM Judge</h3>
-          <div class="ev-metric">
-            <div class="ev-metric-title">${g.title}</div>
-            <div class="ev-metric-desc">Judge: ${g.judge_model} | Scale: ${g.scale}</div>
-            ${genBarsHTML}
-            ${pwHTML}
-            <div style="margin-top:10px;font-size:11px;color:var(--text-4);font-style:italic">${g.note}</div>
-          </div>
-        </div>`;
-    }
-
     // --- Key findings ---
     const findingsHTML = d.key_findings.map(f => `<li>${f}</li>`).join('');
 
@@ -158,7 +109,7 @@ const Evaluation = {
       <div class="ev-legend">${legendHTML}</div>
 
       <div class="ev-section">
-        <h3>Retrieval Metrics (Click — Best Case)</h3>
+        <h3>Retrieval Metrics</h3>
         ${metricsHTML}
       </div>
 
@@ -166,8 +117,6 @@ const Evaluation = {
         <h3>Per-Repository Breakdown (MRR@5)</h3>
         ${repoHTML}
       </div>
-
-      ${genHTML}
 
       <div class="ev-section">
         <h3>Key Findings</h3>

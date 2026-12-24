@@ -251,7 +251,7 @@ class GeminiJudge:
             "avg_score": 0, "reasoning": "Failed to parse",
         }
 
-        if "[Gemini Error]" in raw:
+        if raw.startswith(("[Gemini Error]", "[OpenAI Error]")):
             default["reasoning"] = raw
             return default
 
@@ -297,7 +297,7 @@ class GeminiJudge:
         """Parse pairwise comparison response."""
         default = {"winner": "tie", "reasoning": "Failed to parse"}
 
-        if "[Gemini Error]" in raw:
+        if raw.startswith(("[Gemini Error]", "[OpenAI Error]")):
             default["reasoning"] = raw
             return default
 
@@ -424,7 +424,7 @@ class LLMJudge:
             )
             return result
         except (ValueError, KeyError, AttributeError) as e:
-            print(f"      [Judge Parse Error] {e} | Raw: {raw}", flush=True)
+            print(f"      [Judge Parse Error] {e} | Raw: {raw_response}", flush=True)
             default["reasoning"] = f"Score extraction error: {e}"
             return default
 

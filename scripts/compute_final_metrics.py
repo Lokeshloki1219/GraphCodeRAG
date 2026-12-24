@@ -2,7 +2,7 @@
 GraphCodeRAG -- Final Presentation Metrics
 ==========================================
 
-Computes 7 metrics from the SWE-bench evaluation JSON at K=1, K=5, K=15:
+Computes 7 metrics from the SWE-bench evaluation JSON at K=1, K=5, K=10:
   1. MRR (Mean Reciprocal Rank)
   2. NDCG (Normalized Discounted Cumulative Gain)
   3. File Recall + Hit Rate@1
@@ -14,7 +14,7 @@ Computes 7 metrics from the SWE-bench evaluation JSON at K=1, K=5, K=15:
 Usage:
   python scripts/compute_final_metrics.py                           # metrics 1-3, 6-7 from JSON
   python scripts/compute_final_metrics.py --live                    # also compute metrics 4-5
-  python scripts/compute_final_metrics.py --json PATH               # use a specific results JSON
+  python scripts/compute_final_metrics.py --json=PATH               # use a specific results JSON
 """
 import json, os, sys, time, math
 from pathlib import Path
@@ -27,7 +27,7 @@ from graphcoderag.evaluation.metrics import (
     compute_hit_rate_at_k, compute_ndcg_at_k, compute_file_recall_at_k,
 )
 
-K_VALUES = [1, 5, 15]
+K_VALUES = [1, 5, 10]  # the runner saves the top 10 files per query
 PIPELINES = ["A", "B_hybrid"]
 PIPELINE_LABELS = {"A": "Std RAG", "B_hybrid": "GraphCodeRAG"}
 REPOS_ORDER = ["click", "pytest", "sklearn", "django"]
@@ -64,11 +64,11 @@ def _avg(lst):
 
 
 # ======================================================================
-#  Metric 1: MRR @ K=1, K=5, K=15
+#  Metric 1: MRR @ K=1, K=5, K=10
 # ======================================================================
 
 def compute_mrr_table(data):
-    """Compute MRR at K=1,5,15 for Standard RAG vs GraphCodeRAG."""
+    """Compute MRR at K=1,5,10 for Standard RAG vs GraphCodeRAG."""
     print("\n" + "=" * 100)
     print("  METRIC 1: Mean Reciprocal Rank (MRR)")
     print("=" * 100)
@@ -119,11 +119,11 @@ def compute_mrr_table(data):
 
 
 # ======================================================================
-#  Metric 2: NDCG @ K=1, K=5, K=15
+#  Metric 2: NDCG @ K=1, K=5, K=10
 # ======================================================================
 
 def compute_ndcg_table(data):
-    """Compute NDCG at K=1,5,15 for Standard RAG vs GraphCodeRAG."""
+    """Compute NDCG at K=1,5,10 for Standard RAG vs GraphCodeRAG."""
     print("\n" + "=" * 100)
     print("  METRIC 2: Normalized Discounted Cumulative Gain (NDCG)")
     print("=" * 100)
@@ -173,11 +173,11 @@ def compute_ndcg_table(data):
 
 
 # ======================================================================
-#  Metric 3: File Recall @ K=1, K=5, K=15  +  Hit Rate@1
+#  Metric 3: File Recall @ K=1, K=5, K=10  +  Hit Rate@1
 # ======================================================================
 
 def compute_file_recall_table(data):
-    """Compute File Recall at K=1,5,15 and Hit Rate@1."""
+    """Compute File Recall at K=1,5,10 and Hit Rate@1."""
     print("\n" + "=" * 100)
     print("  METRIC 3: File Recall + Hit Rate@1")
     print("=" * 100)
@@ -284,7 +284,7 @@ def compute_graph_contribution(data, live=False):
 
         for tc in queries:
             q = tc["question"]
-            results = retriever.retrieve(q, final_top_k=15)
+            results = retriever.retrieve(q, final_top_k=10)
             g_count = sum(1 for r in results if r.source in ("graph", "hybrid"))
             if g_count > 0:
                 graph_hits += 1
@@ -442,12 +442,6 @@ def print_qualitative_example():
   |                     | key methods: add_command, get_command, list_commands.          |
   |                     | Referenced decorator wrappers in decorators.py.                |
   +---------------------+---------------------------------------------------------------+
-
-  WHY GraphCodeRAG found the right code:
-  - Graph traversal followed the INHERITS edge from Group -> Command
-  - The IMPORTS edge from decorators.py -> core.py pulled in structurally
-    connected code that vector search alone ranked lower.
-  - Result: 7/10 chunks from core.py vs 3/10 for Standard RAG.
 """)
 
 
@@ -464,7 +458,7 @@ def print_master_summary(data, mrr_a, mrr_b, ndcg_a, ndcg_b, fr_a, fr_b,
 
     # Row per repo
     print(f"\n  {'Repo':<22} | {'MRR':^23} | {'File Recall':^23} | {'NDCG':^23}")
-    print(f"  {'':<22} | {'@1':>7} {'@5':>7} {'@15':>7} | {'@1':>7} {'@5':>7} {'@15':>7} | {'@1':>7} {'@5':>7} {'@15':>7}")
+    print(f"  {'':<22} | {'@1':>7} {'@5':>7} {'@10':>7} | {'@1':>7} {'@5':>7} {'@10':>7} | {'@1':>7} {'@5':>7} {'@10':>7}")
     print(f"  {'-' * 100}")
 
     repo_idx_start = 0

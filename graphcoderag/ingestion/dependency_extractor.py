@@ -34,10 +34,6 @@ class DependencyEdge:
 class DependencyExtractor:
     """Extracts dependency relationships from Python ASTs."""
 
-    def __init__(self):
-        # Allowlist for edge types (Fix #1: prevent Cypher injection)
-        self.VALID_EDGE_TYPES = {"IMPORTS", "CALLS", "CONTAINS", "INHERITS"}
-
     def extract_from_file(
         self, tree, source_code: str, rel_file_path: str
     ) -> List[DependencyEdge]:
@@ -169,13 +165,19 @@ class DependencyExtractor:
         """
         edges = []
         seen_calls = set()  # Avoid duplicate edges
+        functions = list(self._iter_definitions(root_node, "function_definition", source_bytes))
+        methods = {name for _, name, owner in functions if owner}
 
-        for func_node in self._iter_definitions(root_node, "function_definition"):
-            func_name = self._get_definition_name(func_node, source_bytes)
-
+        for func_node, func_name, owner in functions:
             for call_node in self._walk_descendants(func_node):
                 if call_node.type == "call":
                     called_name = self._get_call_name(call_node, source_bytes)
+                    # self.x() inside class C is C.x, when C itself defines x
+                    receiver, _, attr = called_name.partition(".")
+                    if owner and receiver in ("self", "cls"):
+                        own_method = f"{func_name.rsplit('.', 1)[0]}.{attr}"
+                        if own_method in methods:
+                            called_name = own_method
                     # Skip recursive calls: self-loop edges add no value for
                     # graph retrieval (the function already contains itself)
                     if called_name and called_name != func_name:
@@ -194,36 +196,25 @@ class DependencyExtractor:
 
     def _extract_containment(self, root_node, source_bytes, file_path) -> List[DependencyEdge]:
         """Extract class-method containment: class P contains method Q."""
-        edges = []
-        for class_node in self._iter_definitions(root_node, "class_definition"):
-            class_name = self._get_definition_name(class_node, source_bytes)
-            body = self._find_child(class_node, "block")
-            if not body:
-                continue
-            for child in body.children:
-                actual = child
-                if child.type == "decorated_definition":
-                    for sub in child.children:
-                        if sub.type == "function_definition":
-                            actual = sub
-                            break
-                if actual.type == "function_definition":
-                    method_name = self._get_definition_name(actual, source_bytes)
-                    edges.append(DependencyEdge(
-                        source_file=file_path,
-                        source_name=class_name,
-                        target_name=method_name,
-                        target_module="",
-                        edge_type="CONTAINS",
-                        line_number=actual.start_point[0] + 1,
-                    ))
-        return edges
+        return [
+            DependencyEdge(
+                source_file=file_path,
+                source_name=owner,
+                target_name=method_name,
+                target_module="",
+                edge_type="CONTAINS",
+                line_number=node.start_point[0] + 1,
+            )
+            for node, method_name, owner in self._iter_definitions(
+                root_node, "function_definition", source_bytes)
+            if owner
+        ]
 
     def _extract_inheritance(self, root_node, source_bytes, file_path) -> List[DependencyEdge]:
         """Extract class inheritance: class R(S) -> R INHERITS S."""
         edges = []
-        for class_node in self._iter_definitions(root_node, "class_definition"):
-            class_name = self._get_definition_name(class_node, source_bytes)
+        for class_node, class_name, _ in self._iter_definitions(
+                root_node, "class_definition", source_bytes):
             arg_list = self._find_child(class_node, "argument_list")
             if not arg_list:
                 continue
@@ -243,26 +234,24 @@ class DependencyExtractor:
 
     # ── Helpers ──────────────────────────────────────────────────────────
 
-    def _iter_definitions(self, root_node, def_type: str):
-        """Yield all nodes of a given definition type (top-level AND inside classes)."""
+    def _iter_definitions(self, root_node, def_type: str, source_bytes: bytes, owner: str = ""):
+        """
+        Yield (node, name, owner) for top-level definitions and those inside classes.
+
+        Names match the graph nodes (CodeChunk.display_name): "Class.method" for a
+        method, and `owner` is the name of the class node that contains it.
+        """
         for child in root_node.children:
+            if child.type == "decorated_definition":
+                child = child.child_by_field_name("definition") or child
+            bare_name = self._get_definition_name(child, source_bytes)
+            name = f"{owner.rsplit('.', 1)[-1]}.{bare_name}" if owner else bare_name
             if child.type == def_type:
-                yield child
-            elif child.type == "decorated_definition":
-                for sub in child.children:
-                    if sub.type == def_type:
-                        yield sub
-            elif child.type == "class_definition":
-                # Walk inside class bodies to find methods
+                yield child, name, owner
+            if child.type == "class_definition":
                 body = self._find_child(child, "block")
                 if body:
-                    for class_child in body.children:
-                        if class_child.type == def_type:
-                            yield class_child
-                        elif class_child.type == "decorated_definition":
-                            for sub in class_child.children:
-                                if sub.type == def_type:
-                                    yield sub
+                    yield from self._iter_definitions(body, def_type, source_bytes, name)
 
     @staticmethod
     def _walk_descendants(node):
@@ -293,12 +282,7 @@ class DependencyExtractor:
             return source_bytes[func_ref.start_byte:func_ref.end_byte].decode("utf-8")
         elif func_ref.type == "attribute":
             # e.g. self.method() or cls.method() or module.func()
-            full_name = source_bytes[func_ref.start_byte:func_ref.end_byte].decode("utf-8")
-            # Strip self./cls. prefix so target matches actual node names
-            for prefix in ("self.", "cls."):
-                if full_name.startswith(prefix):
-                    return full_name[len(prefix):]
-            return full_name
+            return source_bytes[func_ref.start_byte:func_ref.end_byte].decode("utf-8")
         return ""
 
     @staticmethod

@@ -30,6 +30,10 @@
     if (ws) {
       AppState.activeRepo = ws.repo;
       AppState.activeBranch = ws.branch || 'main';
+      if (ws.status !== 'active') {
+        ws.status = 'active';  // reopened from history
+        Events.emit('workspaces:loaded', AppState.workspaces);
+      }
       Events.emit('workspace:activated', wsId);
       Events.emit('stats:loaded', ws.stats || {});
     }
@@ -57,27 +61,13 @@
     
     document.getElementById('code-body').innerHTML = '<div class="code-empty">Select a node or file to view code</div>';
     
-    const msgs = document.getElementById('chat-msgs');
-    msgs.innerHTML = '';
-    if (chatData && chatData.history && chatData.history.length > 0) {
-      chatData.history.forEach(msg => {
-        if (msg.role === 'user') {
-          const m = document.createElement('div');
-          m.className = 'msg-u';
-          m.innerHTML = `<div class="msg-u-body">${Chat._escapeHTML ? Chat._escapeHTML(msg.content) : msg.content}</div>`;
-          msgs.appendChild(m);
-        } else {
-          Chat._renderAIMessage(msg);
-        }
-      });
-    } else {
-      Events.emit('chat:init');
-    }
+    Chat.renderHistory((chatData && chatData.history) || []);
   });
 
   Events.on('workspace:close', async (wsId) => {
     await API.del(`/workspaces/${wsId}`);
-    AppState.workspaces = AppState.workspaces.filter(w => w.id !== wsId);
+    const closed = AppState.workspaces.find(w => w.id === wsId);
+    if (closed) closed.status = 'history';
     Events.emit('workspaces:loaded', AppState.workspaces);
     
     // If we closed the active workspace, switch to another one or clear
@@ -96,7 +86,10 @@
     }
   });
 
-  Events.on('workspace:reload', () => loadWorkspaces());
+  Events.on('workspace:reload', async () => {
+    await loadWorkspaces();
+    if (AppState.activeWorkspaceId) Events.emit('workspace:switch', AppState.activeWorkspaceId);
+  });
 
   // History button toggles sidebar
   document.getElementById('ab-history').addEventListener('click', () => {
@@ -114,19 +107,15 @@
       AppState.workspaces = data.workspaces.map(w => ({
         ...w,
         color: w.color || (w.is_active ? '#a855f7' : '#3b82f6'),
-        last_active: w.last_active || 'now',
-        last_query: w.last_query || '',
-        status: w.is_active ? 'active' : 'active',
       }));
-      AppState.activeWorkspaceId = data.active_id || AppState.workspaces[0].id;
+      AppState.activeWorkspaceId = data.active_id;
     } else {
       AppState.workspaces = [];
     }
 
     Events.emit('workspaces:loaded', AppState.workspaces);
 
-    const active = AppState.workspaces.find(w => w.id === AppState.activeWorkspaceId)
-      || AppState.workspaces[0];
+    const active = AppState.workspaces.find(w => w.id === AppState.activeWorkspaceId);
     if (active) {
       AppState.activeWorkspaceId = active.id;
       AppState.activeRepo = active.repo;

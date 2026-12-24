@@ -119,7 +119,7 @@ def main():
     print(f"  {'-' * 92}")
 
     for i, r in enumerate(results):
-        name_display = r.display_name[:38] if r.display_name else r.chunk_id[:38]
+        name_display = r.name[:38] if r.name else r.chunk_id[:38]
         file_display = r.file_path[:28] if r.file_path else ""
         print(f"  {i+1:>3} {r.source:<8} {r.score:>7.3f} {name_display:<40} {file_display:<30}")
 

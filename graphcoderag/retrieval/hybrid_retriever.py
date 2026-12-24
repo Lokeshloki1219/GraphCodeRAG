@@ -6,12 +6,11 @@ This is the CORE INNOVATION of GraphCodeRAG:
 2. Take the top vector results as seeds and expand via graph traversal
 3. Merge both result sets, deduplicate, and re-rank using a combined score
 
-Combined scoring formula:
-    If only in vector:  score = raw similarity (no deflation)
-    If only in graph:   score = raw proximity (no deflation)
-    If in both:         score = (vector_weight * similarity)
-                              + (graph_weight * proximity)
-                              + overlap_bonus
+Scoring (see _merge_and_score):
+    The top half of the vector results is always kept, in order.
+    Graph results compete with the bottom half on
+        score = 0.75 * similarity + 0.25 * graph proximity
+    with small boosts for other files and for classes/files named in the query.
 
 This ensures the final context includes both:
 - Semantically relevant code (from vector search)
@@ -25,7 +24,7 @@ Usage:
 from typing import List, Optional, Dict
 from graphcoderag.retrieval.vector_retriever import VectorRetriever, RetrievalResult
 from graphcoderag.retrieval.graph_retriever import GraphRetriever
-from graphcoderag.storage.vector_store import VectorStore
+from graphcoderag.storage.faiss_store import FaissVectorStore
 from graphcoderag.storage.graph_store import GraphStore
 from graphcoderag.config import VECTOR_TOP_K, GRAPH_HOP_DEPTH, FINAL_TOP_K, GRAPH_SEED_COUNT, GRAPH_EDGE_FILTER
 
@@ -45,39 +44,33 @@ class HybridRetriever:
 
     def __init__(
         self,
-        vector_store: Optional[VectorStore] = None,
+        vector_store: Optional[FaissVectorStore] = None,
         graph_store: Optional[GraphStore] = None,
-        vector_weight: float = 0.6,
-        graph_weight: float = 0.3,
-        overlap_bonus: float = 0.1,
         collection_name: Optional[str] = None,
     ):
         """
         Args:
-            vector_store: Shared VectorStore instance (created if None).
+            vector_store: Shared FaissVectorStore instance (created if None).
             graph_store: Shared GraphStore instance (created if None).
-            vector_weight: Weight for vector similarity score (default 0.6).
-            graph_weight: Weight for graph proximity score (default 0.3).
-            overlap_bonus: Bonus for chunks found by both sources (default 0.1).
-            collection_name: Optional ChromaDB collection name (for multi-repo eval).
+            collection_name: FAISS collection to open when vector_store is None.
         """
         if vector_store is None and collection_name:
-            from graphcoderag.config import VECTOR_BACKEND
-            if VECTOR_BACKEND == "faiss":
-                from graphcoderag.storage.faiss_store import FaissVectorStore
-                vector_store = FaissVectorStore(collection_name=collection_name)
-            else:
-                from graphcoderag.storage.vector_store import VectorStore
-                vector_store = VectorStore(collection_name=collection_name)
+            vector_store = FaissVectorStore(collection_name=collection_name)
         self.vector_retriever = VectorRetriever(vector_store)
         try:
             self.graph_retriever = GraphRetriever(graph_store)
         except Exception as e:
             logger.warning(f"Graph store unavailable ({e}), using vector-only mode")
             self.graph_retriever = None
-        self.vector_weight = vector_weight
-        self.graph_weight = graph_weight
-        self.overlap_bonus = overlap_bonus
+
+    def _expand(self, seed_ids: List[str], **options) -> list:
+        """Graph neighbours of the seeds, minus any this index does not know.
+
+        Neo4j holds one project at a time, so it may be loaded with another one.
+        """
+        known = self.vector_retriever.store.metadata
+        return [g for g in self.graph_retriever.expand_from_chunk_ids(seed_ids, **options)
+                if g.chunk_id in known]
 
     def retrieve(
         self,
@@ -138,7 +131,7 @@ class HybridRetriever:
         seed_chunk_ids = self._diversified_seeds(vector_results, max_seeds=GRAPH_SEED_COUNT)
 
         if self.graph_retriever is not None:
-            graph_results = self.graph_retriever.expand_from_chunk_ids(
+            graph_results = self._expand(
                 seed_chunk_ids, hops=g_hops, edge_types=GRAPH_EDGE_FILTER,
             )
         else:
@@ -151,7 +144,9 @@ class HybridRetriever:
         )
 
         # Step 4: Return top-K (vector results in original order, graph appended)
-        return merged[:f_k]
+        final = merged[:f_k]
+        self._enrich_graph_results({r.chunk_id: r for r in final})
+        return final
 
     @staticmethod
     def _diversified_seeds(results: List[RetrievalResult], max_seeds: int) -> List[str]:
@@ -200,7 +195,7 @@ class HybridRetriever:
             return []
 
         seed_ids = [r.chunk_id for r in vector_results[:GRAPH_SEED_COUNT]]
-        graph_results = self.graph_retriever.expand_from_chunk_ids(seed_ids, hops=g_hops)
+        graph_results = self._expand(seed_ids, hops=g_hops)
 
         # Convert to RetrievalResult format
         results = []
@@ -241,7 +236,6 @@ class HybridRetriever:
         This ensures graph genuinely improves results without hurting top rankings.
         """
         ALPHA = 0.75          # Semantic similarity dominates but graph gets 25% weight
-        MIN_SIM_THRESHOLD = 0.20  # Graph chunk must be reasonably relevant (increased for Two-Tier)
         LOCK_RATIO = 0.5      # Protect top 50% of vector results from displacement
 
         if not vector_results:
@@ -328,7 +322,6 @@ class HybridRetriever:
                 if query_entities is not None and query_entities.has_entities:
                     # Class match: graph chunk belongs to a queried class
                     if query_entities.classes:
-                        chunk_class = gr.chunk_type == "class" and gr.name
                         chunk_parent = getattr(gr, "parent_class", "") or ""
                         # Check metadata from the vector store
                         gr_meta = None
@@ -410,46 +403,14 @@ class HybridRetriever:
         return final
 
     def _enrich_graph_results(self, merged: Dict[str, RetrievalResult]):
-        """Fetch source code for graph-only results from ChromaDB."""
-        graph_only_ids = [
-            cid for cid, r in merged.items()
-            if not r.source_code and r.source == "graph"
-        ]
-        if not graph_only_ids:
-            return
-
-        # Batch fetch chunk data from vector store by ID
-        try:
-            store = self.vector_retriever.store
-            # Use store.search or get by ID — both FAISS and ChromaDB support this
-            if hasattr(store, 'collection'):
-                # ChromaDB path
-                fetched = store.collection.get(
-                    ids=graph_only_ids,
-                    include=["documents", "metadatas"],
-                )
-                if fetched and fetched["ids"]:
-                    for i, cid in enumerate(fetched["ids"]):
-                        if cid in merged:
-                            merged[cid].source_code = fetched["documents"][i]
-                            meta = fetched["metadatas"][i]
-                            merged[cid].start_line = meta.get("start_line", 0)
-                            merged[cid].end_line = meta.get("end_line", 0)
-                            if not merged[cid].name:
-                                merged[cid].name = meta.get("name", "")
-            elif hasattr(store, 'metadata') and isinstance(store.metadata, dict):
-                # FAISS path — use stored metadata
-                for cid in graph_only_ids:
-                    if cid in merged and cid in store.metadata:
-                        meta = store.metadata[cid]
-                        # In Two-Tier FAISS, raw code is in "source_code", not "document"
-                        merged[cid].source_code = meta.get("source_code", "")
-                        merged[cid].start_line = meta.get("start_line", 0)
-                        merged[cid].end_line = meta.get("end_line", 0)
-                        if not merged[cid].name:
-                            merged[cid].name = meta.get("name", "")
-        except Exception as e:
-            logger.warning(f"Failed to enrich graph-only results: {e}")
+        """Fill in code and line numbers, which the graph does not store."""
+        for cid, r in merged.items():
+            if r.source == "graph" and not r.source_code:
+                meta = self.vector_retriever.store.metadata.get(cid, {})
+                r.source_code = meta.get("source_code", "")
+                r.start_line = meta.get("start_line", 0)
+                r.end_line = meta.get("end_line", 0)
+                r.name = r.name or meta.get("name", "")
 
     def close(self):
         """Close underlying stores."""
@@ -458,48 +419,3 @@ class HybridRetriever:
                 self.graph_retriever.close()
             except Exception:
                 pass
-
-    def get_retrieval_stats(
-        self, query: str, vector_top_k: int = None, graph_hops: int = None
-    ) -> dict:
-        """
-        Run retrieval and return detailed stats for debugging/evaluation.
-        Useful for comparing vector-only vs hybrid performance.
-        """
-        v_k = vector_top_k or VECTOR_TOP_K
-        g_hops = graph_hops or GRAPH_HOP_DEPTH
-
-        # Vector only
-        vector_results = self.vector_retriever.retrieve(query, top_k=v_k)
-
-        # Graph expansion
-        seed_ids = [r.chunk_id for r in vector_results[:GRAPH_SEED_COUNT]]
-        graph_results = self.graph_retriever.expand_from_chunk_ids(seed_ids, hops=g_hops)
-
-        # Hybrid merge
-        hybrid_results = self._merge_and_score(vector_results, graph_results, query=query)
-        hybrid_results.sort(key=lambda r: r.score, reverse=True)
-
-        # Count sources
-        vector_only = sum(1 for r in hybrid_results if r.source == "vector")
-        graph_only = sum(1 for r in hybrid_results if r.source == "graph")
-        both = sum(1 for r in hybrid_results if r.source == "hybrid")
-
-        return {
-            "query": query,
-            "vector_results_count": len(vector_results),
-            "graph_results_count": len(graph_results),
-            "hybrid_merged_count": len(hybrid_results),
-            "vector_only": vector_only,
-            "graph_only": graph_only,
-            "overlap": both,
-            "top_5_hybrid": [
-                {
-                    "name": r.name or r.display_name,
-                    "file": r.file_path,
-                    "score": round(r.score, 4),
-                    "source": r.source,
-                }
-                for r in hybrid_results[:5]
-            ],
-        }

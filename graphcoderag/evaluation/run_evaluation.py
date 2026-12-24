@@ -138,16 +138,8 @@ def run_full_evaluation():
     # Neo4j health check — abort early if the graph is unreachable,
     # otherwise HybridRetriever silently falls back to vector-only and
     # hybrid == vector in the saved JSON (methodology trap).
-    try:
-        gs = getattr(retriever, "graph_store", None) or getattr(retriever, "graph", None)
-        if gs is not None and hasattr(gs, "driver"):
-            with gs.driver.session() as s:
-                s.run("RETURN 1").single()
-            P("      Neo4j reachable: OK")
-        else:
-            P("      Neo4j pre-check skipped (no driver attr found)")
-    except Exception as e:
-        P(f"\n[ABORT] Neo4j is not reachable: {e}")
+    if retriever.graph_retriever is None:
+        P("\n[ABORT] Neo4j is not reachable.")
         P("        Start Neo4j (bolt://localhost:7687) before running the eval,")
         P("        otherwise hybrid retrieval silently falls back to vector-only.")
         sys.exit(1)

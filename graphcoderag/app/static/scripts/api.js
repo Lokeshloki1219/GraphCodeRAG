@@ -45,10 +45,14 @@ const API = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!res.ok) throw new Error(`${res.status}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `${res.status} ${res.statusText}`);
+      }
       return await res.json();
     } catch (e) {
       console.error(`API PUT ${path}:`, e);
+      Toast.error(`API error: ${e.message}`);
       return null;
     }
   },

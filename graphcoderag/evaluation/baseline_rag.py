@@ -2,21 +2,18 @@
 Standard RAG Baseline (Pipeline A) — Recursive Character Chunking
 
 This is the conventional RAG approach that GraphCodeRAG aims to beat:
-  - Recursive character splitting (512 tokens, 50-token overlap)
-  - Same embedding model (all-MiniLM-L6-v2)
-  - Same ChromaDB vector store
+  - Recursive character splitting (512 characters, 50-character overlap)
+  - Same files, embedding model and FAISS store as the main pipeline
   - Vector-only cosine similarity retrieval
   - NO AST parsing, NO graph traversal, NO Neo4j
 
 Used as the controlled baseline in our A/B evaluation.
 """
-import os
 import hashlib
-from pathlib import Path
 from typing import List
 from dataclasses import dataclass
 
-from graphcoderag.storage.vector_store import VectorStore
+from graphcoderag.ingestion.file_scanner import scan_repository
 
 
 @dataclass
@@ -51,28 +48,16 @@ class BaselineRAG:
 
     def scan_and_chunk(self, repo_path: str) -> List[CharChunk]:
         """Scan all Python files and chunk with recursive character splitting."""
-        repo = Path(repo_path)
         all_chunks = []
 
-        for py_file in sorted(repo.rglob("*.py")):
-            # Skip hidden/venv/test directories
-            parts = py_file.parts
-            if any(p.startswith('.') or p in ('venv', 'node_modules', '__pycache__',
-                   '.git', 'build', 'dist', '.eggs', '*.egg-info')
-                   for p in parts):
-                continue
-
-            try:
-                content = py_file.read_text(encoding='utf-8', errors='ignore')
-            except Exception:
-                continue
+        for info in scan_repository(repo_path):
+            with open(info.abs_path, encoding="utf-8", errors="ignore") as f:
+                content = f.read()
 
             if not content.strip():
                 continue
 
-            rel_path = str(py_file.relative_to(repo)).replace("\\", "/")
-            chunks = self._recursive_split(content, rel_path)
-            all_chunks.extend(chunks)
+            all_chunks.extend(self._recursive_split(content, info.rel_path.replace("\\", "/")))
 
         return all_chunks
 
@@ -170,21 +155,3 @@ class BaselineRAG:
             chunks = overlapped
 
         return chunks
-
-    def ingest(self, repo_path: str, collection_name: str) -> int:
-        """Ingest a repo with character chunking into ChromaDB."""
-        print(f"  [Baseline] Scanning {repo_path}...", flush=True)
-        chunks = self.scan_and_chunk(repo_path)
-        print(f"  [Baseline] {len(chunks)} character chunks", flush=True)
-
-        vs = VectorStore(collection_name=collection_name)
-        vs.add_chunks(chunks)
-        print(f"  [Baseline] Stored in ChromaDB[{collection_name}]", flush=True)
-        return len(chunks)
-
-    def retrieve(self, query: str, collection_name: str, top_k: int = 10):
-        """Retrieve using vector-only search from baseline collection."""
-        from graphcoderag.retrieval.vector_retriever import VectorRetriever, RetrievalResult
-        vs = VectorStore(collection_name=collection_name)
-        retriever = VectorRetriever(vs)
-        return retriever.retrieve(query, top_k=top_k)

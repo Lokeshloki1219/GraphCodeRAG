@@ -21,7 +21,7 @@ Usage:
 import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Any
+from typing import List, Optional
 from graphcoderag.ingestion.ast_parser import ASTNode
 
 
@@ -65,30 +65,6 @@ class CodeChunk:
         parts.append(self.source_code)
         return "\n".join(parts)
 
-    def to_metadata_dict(self) -> Dict[str, Any]:
-        """Return a clean dictionary of all metadata fields.
-
-        This is the canonical source of metadata — used by the FAISS
-        store so that field names are defined in one place rather than
-        being duplicated across modules.
-        """
-        return {
-            "chunk_id": self.chunk_id,
-            "file_path": self.file_path,
-            "chunk_type": self.chunk_type,
-            "name": self.display_name,
-            "start_line": self.start_line,
-            "end_line": self.end_line,
-            "docstring": (self.docstring or "")[:500],
-            "parent_class": self.parent_class or "",
-            "signature": self.signature or "",
-            "decorators": self.decorators,
-            "import_names": self.import_names,
-            "parent_id": self.parent_id,
-            "is_child": self.is_child,
-            "source_code": self.source_code,
-        }
-
 
 class CodeChunker:
     """Converts AST nodes into structured CodeChunks."""
@@ -120,11 +96,6 @@ class CodeChunker:
         # Create a chunk for each function, method, AND class
         for node in ast_nodes:
             chunk_id = self._generate_id(rel_file_path, node.name, node.start_line, node.end_line)
-
-            # For methods, use a display_name that includes the class
-            display_name = node.name
-            if node.parent_class:
-                display_name = f"{node.parent_class}.{node.name}"
 
             parent_chunk = CodeChunk(
                 chunk_id=chunk_id,

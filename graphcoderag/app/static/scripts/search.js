@@ -46,13 +46,6 @@ const Search = {
     }
   },
 
-  _escapeHTML(str) {
-    if (!str) return '';
-    const d = document.createElement('div');
-    d.textContent = str;
-    return d.innerHTML;
-  },
-
   renderResults(results) {
     const container = document.getElementById('search-results');
     if (!results.length) {
@@ -65,9 +58,9 @@ const Search = {
       const isFunc = r.type === 'function';
       const color = isFunc ? 'var(--blue)' : 'var(--purple)';
       
-      const safeName = this._escapeHTML(r.name || r.file.split('/').pop());
-      const safeFile = this._escapeHTML(r.file);
-      const safeDoc = this._escapeHTML(r.docstring);
+      const safeName = escapeHTML(r.name || r.file.split('/').pop());
+      const safeFile = escapeHTML(r.file);
+      const safeDoc = escapeHTML(r.docstring);
       
       return `
         <div class="search-item" style="padding:12px 16px; border-bottom:1px solid var(--border-1); cursor:pointer; transition:background 0.2s;" 

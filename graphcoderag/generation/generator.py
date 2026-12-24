@@ -16,10 +16,7 @@ from graphcoderag.generation.prompt_templates import (
 )
 import logging
 logger = logging.getLogger(__name__)
-from graphcoderag.config import (
-    ANTHROPIC_API_KEY, LLM_MODEL,
-    USE_LOCAL_LLM, LOCAL_LLM_MODEL,
-)
+from graphcoderag import config
 
 
 class LLMGenerator:
@@ -37,20 +34,20 @@ class LLMGenerator:
             use_local: Force local (Ollama) or cloud (Anthropic). Defaults to config.
             model: Override model name. Defaults to config.
         """
-        self.use_local = use_local if use_local is not None else USE_LOCAL_LLM
+        self.use_local = use_local if use_local is not None else config.USE_LOCAL_LLM
 
         if self.use_local:
-            self.model = model or LOCAL_LLM_MODEL
+            self.model = model or config.LOCAL_LLM_MODEL
             self._client = None  # Initialized lazily
         else:
-            self.model = model or LLM_MODEL
+            self.model = model or config.LLM_MODEL
             self._init_anthropic()
 
     def _init_anthropic(self):
         """Initialize the Anthropic client."""
         try:
             import anthropic
-            self._client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+            self._client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
         except ImportError:
             raise ImportError(
                 "anthropic package not installed. Run: pip install anthropic"

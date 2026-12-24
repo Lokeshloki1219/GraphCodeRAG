@@ -22,9 +22,9 @@ const Files = {
     document.getElementById('file-count').textContent = files.length;
 
     list.innerHTML = files.map((f, i) => `
-      <div class="file-item ${i === 0 ? 'active' : ''}" data-path="${f.path}" data-name="${f.name}">
+      <div class="file-item ${i === 0 ? 'active' : ''}" data-path="${escapeHTML(f.path)}" data-name="${escapeHTML(f.name)}">
         <span class="file-icon">&#128196;</span>
-        <span class="file-name">${f.name}</span>
+        <span class="file-name">${escapeHTML(f.name)}</span>
         <span class="file-badge">${f.chunks}</span>
       </div>`).join('');
 

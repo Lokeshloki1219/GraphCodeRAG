@@ -36,11 +36,6 @@ def get_embedder():
     return _model
 
 
-def get_dimension() -> int:
-    """Return the embedding dimension."""
-    return SFR_EMBEDDING_DIMENSION
-
-
 def embed_texts(texts: List[str], batch_size: int = 8, show_progress: bool = False) -> np.ndarray:
     """Embed a list of code texts (no query prefix).
 

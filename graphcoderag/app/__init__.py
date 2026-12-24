@@ -1,2 +1,2 @@
 # GraphCodeRAG Web UI
-# Run with: streamlit run graphcoderag/app/streamlit_app.py
+# Run with: uvicorn graphcoderag.app.api:app --port 8000

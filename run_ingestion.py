@@ -17,7 +17,7 @@ from rich.progress import track
 from rich.table import Table
 
 from graphcoderag.config import REPOS_DIR
-from graphcoderag.ingestion.file_scanner import scan_repository
+from graphcoderag.ingestion.file_scanner import clone_dir, scan_repository
 from graphcoderag.ingestion.ast_parser import PythonASTParser
 from graphcoderag.ingestion.code_chunker import CodeChunker, CodeChunk
 from graphcoderag.ingestion.dependency_extractor import DependencyExtractor, DependencyEdge
@@ -26,9 +26,8 @@ console = Console()
 
 
 def clone_repo(repo_url: str) -> Path:
-    """Clone a GitHub repository into data/repos/."""
-    repo_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-    target = REPOS_DIR / repo_name
+    """Clone a GitHub repository's default branch into data/repos/."""
+    target = clone_dir(repo_url)
     if target.exists():
         console.print(f"[yellow]Repository already exists at {target}, skipping clone.[/yellow]")
         return target
@@ -123,23 +122,14 @@ def run_ingestion(
         console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
     else:
         try:
-            from graphcoderag.config import VECTOR_BACKEND
-            if VECTOR_BACKEND == "faiss":
-                from graphcoderag.storage.faiss_store import FaissVectorStore
-                vector_store = FaissVectorStore()
-                console.print("  Using FAISS backend...")
-            else:
-                from graphcoderag.storage.vector_store import VectorStore
-                vector_store = VectorStore()
-                console.print("  Using ChromaDB backend...")
-                
+            from graphcoderag.storage.faiss_store import FaissVectorStore
+            vector_store = FaissVectorStore()
             vector_store.clear()
             console.print(f"  Embedding and storing {len(all_chunks)} chunks...")
             vector_store.add_chunks(all_chunks)
             console.print(f"  [green]Done![/green] Stored {vector_store.count()} embeddings in vector store\n")
         except Exception as e:
             console.print(f"  [red]Vector store error: {e}[/red]")
-            console.print(f"  [yellow]Hint: Check your OPENAI_API_KEY in .env or set USE_LOCAL_EMBEDDINGS=true[/yellow]\n")
 
     # === Summary ===
     func_chunks = [c for c in all_chunks if c.chunk_type == "function"]
@@ -187,7 +177,7 @@ if __name__ == "__main__":
     arg_parser.add_argument("--repo-path", type=str, help="Local path to the repository")
     arg_parser.add_argument("--repo-url", type=str, help="GitHub URL to clone and ingest")
     arg_parser.add_argument("--skip-graph", action="store_true", help="Skip Neo4j storage")
-    arg_parser.add_argument("--skip-vector", action="store_true", help="Skip ChromaDB storage")
+    arg_parser.add_argument("--skip-vector", action="store_true", help="Skip FAISS storage")
     args = arg_parser.parse_args()
 
     if args.repo_url:

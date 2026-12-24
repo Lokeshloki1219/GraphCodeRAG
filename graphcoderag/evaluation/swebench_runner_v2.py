@@ -74,61 +74,40 @@ def load_test_cases() -> Dict[str, List[Dict]]:
     return cases
 
 
-# Which backend to use — set via --backend=faiss or --backend=chroma
-_BACKEND = "faiss"  # Updated by CLI arg
+def _store(collection_name: str):
+    from graphcoderag.storage.faiss_store import FaissVectorStore
+    return FaissVectorStore(collection_name=collection_name)
 
 
-def _get_store(collection_name: str):
-    """Create the appropriate vector store based on selected backend."""
-    if _BACKEND == "faiss":
-        from graphcoderag.storage.faiss_store import FaissVectorStore
-        return FaissVectorStore(collection_name=collection_name)
-    else:
-        from graphcoderag.storage.vector_store import VectorStore
-        return VectorStore(collection_name=collection_name)
+def _sync_store(col: str, chunks: list):
+    """Embed the chunks, unless the saved index already holds exactly these."""
+    vs = _store(col)
+    if set(vs.metadata) != {c.chunk_id for c in chunks}:
+        vs.clear()
+        vs.add_chunks(chunks)
+    P(f"  FAISS[{col}]: {vs.count()} vectors")
 
 
 def ensure_baseline_ingested(repo_key: str) -> str:
-    """Ingest repo with character chunking (Pipeline A) if not done."""
-    col = f"baseline_{repo_key}_{_BACKEND}"
-    vs = _get_store(col)
-    if vs.count() > 0:
-        P(f"  [A] Baseline already ingested ({vs.count()} chunks)")
-        return col
-
+    """Index the repo with character chunking (Pipeline A)."""
     from graphcoderag.evaluation.baseline_rag import BaselineRAG
-    baseline = BaselineRAG(chunk_size=512, chunk_overlap=50)
-    repo_path = REPOS[repo_key]["path"]
-
-    if _BACKEND == "faiss":
-        # FAISS backend: scan, chunk, then ingest via FAISS store
-        chunks = baseline.scan_and_chunk(repo_path)
-        P(f"  [A] {len(chunks)} character chunks")
-        vs.add_chunks(chunks)
-        P(f"  [A] FAISS[{col}]: {vs.count()} vectors (SFR 1024d)")
-    else:
-        # ChromaDB backend: use existing ingest method
-        baseline.ingest(repo_path, col)
+    col = f"baseline_{repo_key}_faiss"
+    chunks = BaselineRAG(chunk_size=512, chunk_overlap=50).scan_and_chunk(REPOS[repo_key]["path"])
+    P(f"  [A] {len(chunks)} character chunks")
+    _sync_store(col, chunks)
     return col
 
 
 def ensure_ast_ingested(repo_key: str) -> str:
-    """Ingest repo with AST chunking (Pipeline B) if not done."""
-    col = f"swebench_{repo_key}_{_BACKEND}"
-    vs = _get_store(col)
-    if vs.count() > 0:
-        P(f"  [B] AST already ingested ({vs.count()} chunks)")
-        return col
-
-    # Use the existing ingestion function
+    """Load the repo into Neo4j and FAISS with AST chunking (Pipeline B)."""
     from graphcoderag.ingestion.file_scanner import scan_repository
     from graphcoderag.ingestion.ast_parser import PythonASTParser
     from graphcoderag.ingestion.code_chunker import CodeChunker
     from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
+    from graphcoderag.storage.graph_store import GraphStore
 
-    repo_path = REPOS[repo_key]["path"]
-    P(f"  [B] Scanning {repo_path}...")
-    py_files = scan_repository(repo_path)
+    col = f"swebench_{repo_key}_faiss"
+    py_files = scan_repository(REPOS[repo_key]["path"])
     P(f"  [B] {len(py_files)} Python files")
 
     parser = PythonASTParser()
@@ -140,80 +119,55 @@ def ensure_ast_ingested(repo_key: str) -> str:
         try:
             tree, src = parser.parse_file(fi.abs_path)
             ast_nodes = parser.extract_functions_and_classes(tree, src)
-            chunks = chunker.chunk_file(fi.rel_path, ast_nodes, src)
-            all_chunks.extend(chunks)
-            edges = dep_extractor.extract_from_file(tree, src, fi.rel_path)
-            all_edges.extend(edges)
-        except:
-            continue
+            all_chunks.extend(chunker.chunk_file(fi.rel_path, ast_nodes, src))
+            all_edges.extend(dep_extractor.extract_from_file(tree, src, fi.rel_path))
+        except Exception as e:
+            P(f"  [B] Skipped {fi.rel_path}: {e}")
 
     P(f"  [B] {len(all_chunks)} AST chunks, {len(all_edges)} edges")
 
-    # Graph store (skip for django due to 96k edge timeout)
-    if repo_key != "django":
-        try:
-            from graphcoderag.storage.graph_store import GraphStore
-            gs = GraphStore()
-            gs.store_chunks(all_chunks)
-            gs.store_edges(all_edges)
-            stats = gs.get_graph_stats()
-            P(f"  [B] Neo4j: {stats.get('total_nodes',0)} nodes, {stats.get('total_edges',0)} edges")
-            gs.close()
-        except Exception as e:
-            P(f"  [B] Neo4j unavailable: {e}")
-    else:
-        P(f"  [B] Skipping Neo4j for django (96k edges too slow)")
+    # The graph holds one repo at a time, so it is reloaded for every repo. Any
+    # Neo4j error stops the run: without a graph, "hybrid" is just vector search.
+    gs = GraphStore()
+    try:
+        gs.clear()
+        gs.store_chunks(all_chunks)
+        gs.store_edges(all_edges)
+        stats = gs.get_graph_stats()
+    finally:
+        gs.close()
+    P(f"  [B] Neo4j: {stats['total_nodes']} nodes, {stats['total_edges']} edges")
+    if not stats["total_edges"]:
+        raise RuntimeError(f"Neo4j has no edges for {repo_key}; hybrid results would be vector-only")
 
-    vs = _get_store(col)
-    vs.add_chunks(all_chunks)
-    P(f"  [B] {_BACKEND.upper()}[{col}]: {vs.count()} chunks (SFR 1024d)")
+    _sync_store(col, all_chunks)
     return col
 
 
 def retrieve_all_pipelines(query: str, baseline_col: str, ast_col: str, top_k: int = 10):
     """Retrieve from all 3 retrieval pipelines."""
-    from graphcoderag.retrieval.vector_retriever import VectorRetriever, RetrievalResult
+    from graphcoderag.retrieval.vector_retriever import VectorRetriever
+    from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 
-    # Pipeline A: Standard RAG (char chunking + vector)
-    a_store = _get_store(baseline_col)
-    a_retriever = VectorRetriever(a_store)
-    a_results = a_retriever.retrieve(query, top_k=top_k)
-    a_files = [r.file_path.replace("\\", "/") for r in a_results]
-
-    # Pipeline B: AST chunking
-    if _BACKEND == "faiss":
-        # For FAISS, use VectorRetriever with FaissVectorStore
-        b_store = _get_store(ast_col)
-        b_retriever = VectorRetriever(b_store)
-
-        # B-Vec: AST + vector-only
-        bv_results = b_retriever.retrieve(query, top_k=top_k)
-        bv_files = [r.file_path.replace("\\", "/") for r in bv_results]
-
-        # B-Hybrid: For FAISS, use graph expansion on top of vector results
-        try:
-            from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
-            h_retriever = HybridRetriever(vector_store=b_store)
-            bh_results = h_retriever.retrieve(query, final_top_k=top_k)
-            bh_files = [r.file_path.replace("\\", "/") for r in bh_results]
-            h_retriever.close()
-        except Exception as e:
-            P(f"    [Hybrid fallback to vector-only: {e}]")
-            bh_results = bv_results
-            bh_files = bv_files
-    else:
-        from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
-        retriever = HybridRetriever(collection_name=ast_col)
-        bv_results = retriever.retrieve_vector_only(query, top_k=top_k)
-        bv_files = [r.file_path.replace("\\", "/") for r in bv_results]
-        bh_results = retriever.retrieve(query, final_top_k=top_k)
-        bh_files = [r.file_path.replace("\\", "/") for r in bh_results]
+    retriever = HybridRetriever(collection_name=ast_col)
+    if retriever.graph_retriever is None:
+        raise RuntimeError("Neo4j is not reachable; hybrid results would be vector-only")
+    try:
+        found = {
+            "A": VectorRetriever(_store(baseline_col)).retrieve(query, top_k=top_k),
+            "B_vec": retriever.retrieve_vector_only(query, top_k=top_k),
+            "B_hybrid": retriever.retrieve(query, final_top_k=top_k),
+        }
+    finally:
         retriever.close()
 
     return {
-        "A": {"results": a_results, "files": a_files, "num_chunks": len(a_results)},
-        "B_vec": {"results": bv_results, "files": bv_files, "num_chunks": len(bv_results)},
-        "B_hybrid": {"results": bh_results, "files": bh_files, "num_chunks": len(bh_results)},
+        name: {
+            "results": results,
+            "files": [r.file_path.replace("\\", "/") for r in results],
+            "num_chunks": len(results),
+        }
+        for name, results in found.items()
     }
 
 
@@ -251,13 +205,7 @@ def run_repo_evaluation(repo_key: str, test_cases: List[Dict], retrieval_only: b
         relevant = set(case["relevant_files"])
         P(f"    [{i+1}/{len(test_cases)}] {case['instance_id'][:40]}...")
 
-        try:
-            pipelines = retrieve_all_pipelines(q, baseline_col, ast_col, max(K_VALUES))
-        except Exception as e:
-            P(f"      ERROR: {e}")
-            pipelines = {
-                "A": {"files": []}, "B_vec": {"files": []}, "B_hybrid": {"files": []}
-            }
+        pipelines = retrieve_all_pipelines(q, baseline_col, ast_col, max(K_VALUES))
 
         per_k = {}
         for K in K_VALUES:
@@ -330,12 +278,9 @@ def run_repo_evaluation(repo_key: str, test_cases: List[Dict], retrieval_only: b
 
     from graphcoderag.generation.generator import LLMGenerator
     from graphcoderag.evaluation.llm_judge import OpenAIJudge
-    from graphcoderag.evaluation.baseline_rag import BaselineRAG
-    from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 
     generator = LLMGenerator()
     judge = OpenAIJudge()
-    baseline_rag = BaselineRAG()
 
     gen_results = []
     pairwise_wins = {"A_vs_Bh": {"A": 0, "B": 0, "tie": 0}}
@@ -347,26 +292,8 @@ def run_repo_evaluation(repo_key: str, test_cases: List[Dict], retrieval_only: b
 
         try:
             # Retrieve for each pipeline
-            from graphcoderag.retrieval.vector_retriever import VectorRetriever
-            a_store = _get_store(baseline_col)
-            a_retriever = VectorRetriever(a_store)
-            a_ctx = a_retriever.retrieve(q, top_k=10)
-
-            b_store = _get_store(ast_col)
-            if _BACKEND == "faiss":
-                bv_retriever = VectorRetriever(b_store)
-                bv_ctx = bv_retriever.retrieve(q, top_k=10)
-                try:
-                    retriever = HybridRetriever(vector_store=b_store)
-                    bh_ctx = retriever.retrieve(q, final_top_k=10)
-                    retriever.close()
-                except Exception:
-                    bh_ctx = bv_ctx
-            else:
-                retriever = HybridRetriever(collection_name=ast_col)
-                bv_ctx = retriever.retrieve_vector_only(q, top_k=10)
-                bh_ctx = retriever.retrieve(q, final_top_k=10)
-                retriever.close()
+            found = retrieve_all_pipelines(q, baseline_col, ast_col, 10)
+            a_ctx, bv_ctx, bh_ctx = (found[p]["results"] for p in ("A", "B_vec", "B_hybrid"))
 
             # Generate answers
             a_answer = generator.generate(q, a_ctx[:10])
@@ -451,16 +378,9 @@ def run_repo_evaluation(repo_key: str, test_cases: List[Dict], retrieval_only: b
 
 
 def main():
-    global _BACKEND
-
-    # Parse --backend flag
-    for arg in sys.argv:
-        if arg.startswith("--backend="):
-            _BACKEND = arg.split("=")[1].lower()
-
     P("=" * 70)
     P("  GraphCodeRAG -- SWE-bench Evaluation v2")
-    P(f"  Backend: {_BACKEND.upper()} | Embeddings: nomic-ai/CodeRankEmbed (768d)")
+    P(f"  Backend: FAISS | Embeddings: nomic-ai/CodeRankEmbed (768d)")
     P("  4-Way Comparison: Std RAG | AST+Vec | Hybrid | Plain LLM")
     P("  Judge: OpenAI GPT-4o-Mini (cross-model, position-swap debiased)")
     P("=" * 70)
@@ -473,7 +393,7 @@ def main():
     if retrieval_only:
         P("  MODE: retrieval-only (skipping OpenAI judge)")
 
-    results = {"timestamp": datetime.now().isoformat(), "backend": _BACKEND, "embedding_model": "nomic-ai/CodeRankEmbed", "mode": "retrieval_only" if retrieval_only else "full", "repos": {}}
+    results = {"timestamp": datetime.now().isoformat(), "backend": "faiss", "embedding_model": "nomic-ai/CodeRankEmbed", "mode": "retrieval_only" if retrieval_only else "full", "repos": {}}
 
     # Parse --repos flag (default: all 4)
     repo_list = ["click", "pytest", "sklearn", "django"]

@@ -1,9 +1,9 @@
 """
-Vector Retriever -- Wraps VectorStore search with scoring and metadata.
+Vector Retriever -- Wraps FAISS search with scoring and metadata.
 
 Responsibilities:
 - Accept a natural language query
-- Search FAISS/ChromaDB for semantically similar code chunks
+- Search FAISS for semantically similar code chunks
 - Convert raw distances to similarity scores (1 - distance for cosine)
 - Return RetrievalResult objects with normalized scores
 
@@ -19,7 +19,7 @@ Usage:
 """
 from dataclasses import dataclass, field
 from typing import List, Optional, Set, Dict
-from graphcoderag.storage.vector_store import VectorStore
+from graphcoderag.storage.faiss_store import FaissVectorStore
 from graphcoderag.config import VECTOR_TOP_K
 
 import logging
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 class RetrievalResult:
     """A single retrieval result with metadata and scoring."""
     chunk_id: str
-    name: str
+    name: str                  # Qualified, e.g. "Class.method"
     file_path: str
     chunk_type: str
     start_line: int
@@ -43,26 +43,12 @@ class RetrievalResult:
     parent_class: str = ""
     children_count: int = 0    # Added for Two-Tier UI visualization
 
-    @property
-    def display_name(self) -> str:
-        if self.parent_class:
-            return f"{self.parent_class}.{self.name}"
-        return self.name
-
 
 class VectorRetriever:
     """Retrieves code chunks via semantic similarity search."""
 
-    def __init__(self, vector_store: Optional[VectorStore] = None):
-        if vector_store:
-            self.store = vector_store
-        else:
-            from graphcoderag.config import VECTOR_BACKEND
-            if VECTOR_BACKEND == "faiss":
-                from graphcoderag.storage.faiss_store import FaissVectorStore
-                self.store = FaissVectorStore()
-            else:
-                self.store = VectorStore()
+    def __init__(self, vector_store: Optional[FaissVectorStore] = None):
+        self.store = vector_store or FaissVectorStore()
 
     def retrieve(self, query: str, top_k: int = None) -> List[RetrievalResult]:
         """
@@ -123,7 +109,7 @@ class VectorRetriever:
         for r in merged_raw:
             meta = r.get("metadata", {})
 
-            # Convert FAISS/Chroma distance to similarity
+            # Convert FAISS distance to similarity
             dist = r.get("distance", 1.0)
             similarity = max(0.0, 1.0 - (dist / 2.0))
 
@@ -146,7 +132,6 @@ class VectorRetriever:
                 resolved_meta = meta
 
             if resolved_id not in resolved_results:
-                # FAISS uses metadata to store source_code; Chroma uses 'document'
                 source_code = resolved_meta.get("source_code", r.get("document", ""))
                 res = RetrievalResult(
                     chunk_id=resolved_id,

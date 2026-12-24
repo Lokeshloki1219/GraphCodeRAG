@@ -19,7 +19,7 @@ const Graph = {
     module:   { fill: '#16a34a', grad: ['#4ade80', '#16a34a'], stroke: 'rgba(74,222,128,0.3)' },
   },
 
-  EDGE_MAP: { calls: 'call', CALLS: 'call', imports: 'import', IMPORTS: 'import', contains: 'contain', CONTAINS: 'contain' },
+  EDGE_MAP: { calls: 'call', CALLS: 'call', imports: 'import', IMPORTS: 'import', contains: 'contain', CONTAINS: 'contain', INHERITS: 'inherit' },
 
   init() {
     // Open/close overlay

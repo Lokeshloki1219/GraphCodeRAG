@@ -48,14 +48,14 @@ const Sidebar = {
       <div class="sb-card ${isActive ? 'active' : ''}" data-id="${w.id}">
         <div class="sb-card-row">
           <div class="sb-card-dot" style="background:${w.color || 'var(--purple)'}"></div>
-          <div class="sb-card-name">${w.repo || w.repo_name || ''}</div>
+          <div class="sb-card-name">${escapeHTML(w.repo || w.repo_name)}</div>
           <div class="sb-card-time">${w.last_active || ''}</div>
         </div>
         <div class="sb-card-meta">
-          <div class="sb-card-tag">${w.branch || 'main'}</div>
+          <div class="sb-card-tag">${escapeHTML(w.branch || 'main')}</div>
           <div class="sb-card-stats">${stats.chunks || 0} chunks · ${stats.edges || 0} edges</div>
         </div>
-        ${w.last_query ? `<div class="sb-card-preview">Last: "${w.last_query}"</div>` : ''}
+        ${w.last_query ? `<div class="sb-card-preview">Last: "${escapeHTML(w.last_query)}"</div>` : ''}
       </div>`;
   },
 

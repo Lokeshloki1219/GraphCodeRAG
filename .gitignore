@@ -28,7 +28,7 @@ neo4j-community.zip
 
 # === Scratch / Temp Files ===
 _*.py
-test_*.py
+/test_*.py
 parse_results.py
 analyze_std_wins.py
 implementation_plan.md

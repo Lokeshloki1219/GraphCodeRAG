@@ -21,7 +21,7 @@ Standard RAG only finds **semantically similar** code via vector cosine similari
 | `CONTAINS`   | Class → method relationships  |
 | `INHERITS`   | Class hierarchies             |
 
-This surfaces files that vector search alone misses — callers, callees, parent classes, and sibling methods.
+The goal is to surface files that vector search alone misses, such as callers, callees and parent classes. This gain is **not measured yet**: see [Evaluation Results](#evaluation-results).
 
 ---
 
@@ -31,7 +31,7 @@ This surfaces files that vector search alone misses — callers, callees, parent
 |-----------------|-----------------------------------------------|
 | Code Parsing     | Tree-sitter (AST extraction)                 |
 | Knowledge Graph  | Neo4j 5.x (Cypher queries)                   |
-| Vector Database  | **FAISS** (default) / ChromaDB (persistent)  |
+| Vector Database  | **FAISS**                                    |
 | Embeddings       | **nomic-ai/CodeRankEmbed** (768d, 137M params) |
 | LLM              | Qwen 2.5 Coder 7B (local via Ollama)         |
 | LLM Judge        | Gemini 2.0 Flash Lite (cross-model evaluator)|
@@ -52,7 +52,7 @@ This surfaces files that vector search alone misses — callers, callees, parent
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/nagrajv10/GraphCodeRAG.git
+git clone https://github.com/Lokeshloki1219/GraphCodeRAG.git
 cd GraphCodeRAG
 
 # 2. Create virtual environment
@@ -62,7 +62,6 @@ python -m venv venv
 
 # 3. Install dependencies
 pip install -r requirements.txt
-pip install faiss-cpu           # For FAISS vector backend
 
 # 4. Configure environment
 # Copy .env.example to .env and fill in your settings
@@ -80,6 +79,7 @@ ollama pull qwen2.5-coder:7b-instruct
 # Ingest a Python repository
 python run_ingestion.py --repo-path data/repos/click
 python run_ingestion.py --repo-url https://github.com/pallets/click
+# Neo4j holds one project's graph at a time: the one ingested last
 
 # Query the codebase (CLI)
 python run_query.py --query "How does Click parse arguments?" --show-context
@@ -89,11 +89,14 @@ python run_query.py --interactive
 uvicorn graphcoderag.app.api:app --reload --port 8000
 # Then open http://localhost:8000
 
-# Run SWE-bench evaluation (all 4 repos)
-python -m graphcoderag.evaluation.swebench_runner_v2 --backend=faiss --retrieval-only
+# Run SWE-bench evaluation (all 4 repos; replaces the graph in Neo4j)
+python -m graphcoderag.evaluation.swebench_runner_v2 --retrieval-only
 
 # Generate final presentation metrics
 python scripts/compute_final_metrics.py
+
+# Run the fast tests (no model, no Neo4j)
+python -m pytest tests/test_regressions.py tests/test_all.py
 ```
 
 ---
@@ -112,7 +115,6 @@ GraphCodeRAG/
 │   ├── storage/                     # Dual database layer
 │   │   ├── embedding.py             # CodeRankEmbed embedding (singleton)
 │   │   ├── faiss_store.py           # FAISS vector store + metadata indexes
-│   │   ├── vector_store.py          # ChromaDB vector store backend
 │   │   └── graph_store.py           # Neo4j knowledge graph + Cypher
 │   ├── retrieval/                   # Hybrid retrieval engine
 │   │   ├── vector_retriever.py      # Two-phase filtered + unfiltered search
@@ -126,7 +128,6 @@ GraphCodeRAG/
 │   │   ├── metrics.py               # MRR, Recall@K, Precision@K, NDCG, Hit Rate
 │   │   ├── llm_judge.py             # Gemini cross-model judge (5-level rubric)
 │   │   ├── baseline_rag.py          # Standard RAG baseline (character chunking)
-│   │   ├── baseline_comparison.py   # A/B comparison framework
 │   │   ├── run_evaluation.py        # Evaluation orchestrator
 │   │   └── swebench_runner_v2.py    # SWE-bench runner (4-way, all 4 repos)
 │   └── app/                         # Web interface
@@ -135,13 +136,17 @@ GraphCodeRAG/
 │       └── static/                  # Frontend SPA
 │           ├── index.html           # Main HTML shell
 │           ├── styles/              # CSS stylesheets (6 files)
-│           └── scripts/             # Modular JS (10 files)
+│           └── scripts/             # Modular JS (13 files)
 ├── scripts/
 │   └── compute_final_metrics.py     # Generate presentation tables (7 metrics)
 ├── tests/
+│   ├── test_regressions.py          # Fast offline regression tests
+│   ├── test_all.py                  # Parser, chunker and edge tests
+│   ├── test_two_tier.py             # Parent/child chunks (needs the embedding model)
+│   ├── test_retrieval.py            # Live check (needs an ingested repo + Neo4j)
 │   ├── test_metadata_retrieval.py   # Integration test suite (13 tests)
 │   └── test_hybrid_metadata.py      # Hybrid retrieval test with Neo4j
-├── evaluation_results/              # Fresh A6000 evaluation JSON
+├── evaluation_results/              # Saved May 2026 evaluation run
 ├── run_ingestion.py                 # CLI: ingest a repository
 ├── run_query.py                     # CLI: query the system
 └── requirements.txt                 # Python dependencies
@@ -152,11 +157,18 @@ GraphCodeRAG/
 ## Evaluation Results
 
 Evaluated on **4 real-world Python repositories** from SWE-bench Lite using **60 test cases** (15 per repo).
-Fresh from-scratch run on **NVIDIA RTX A6000** (49GB VRAM) via Thunder Compute.
+Run on **NVIDIA RTX A6000** (49GB VRAM) via Thunder Compute, May 2026. "GCR" is GraphCodeRAG, "Std RAG" is the character-chunk baseline.
+
+> **Read these numbers with care. A rerun is needed.**
+> - **The graph added nothing in this run.** Vector-only and hybrid retrieval returned the same files for all 60 questions, so the gains below come from AST-aware chunking and metadata search, not from graph traversal.
+> - **The baseline had a handicap.** It also indexed test files, which GraphCodeRAG skips. Part of the gap comes from that.
+> - NDCG was recalculated from the saved results after a bug fix (repeated files were counted more than once, giving values above 1).
+>
+> The code for all three is fixed. The tables still show the May 2026 retrieval results.
 
 ### MRR — Mean Reciprocal Rank
 
-| Repository     | Size             | Std RAG @1 | **GCR @1** | Std RAG @5 | **GCR @5** | Std RAG @15 | **GCR @15** |
+| Repository     | Size             | Std RAG @1 | **GCR @1** | Std RAG @5 | **GCR @5** | Std RAG @10 | **GCR @10** |
 |:---|:---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Click**      | ~20k LOC | 0.667 | **0.867** (+0.200) | 0.783 | **0.922** (+0.139) | 0.793 | **0.922** (+0.129) |
 | **PyTest**     | ~50k LOC | 0.267 | **0.333** (+0.067) | 0.267 | **0.372** (+0.106) | 0.267 | **0.379** (+0.112) |
@@ -166,7 +178,7 @@ Fresh from-scratch run on **NVIDIA RTX A6000** (49GB VRAM) via Thunder Compute.
 
 ### File Recall + Hit Rate
 
-| Repository     | HR@1 Std | **HR@1 GCR** | FR@5 Std | **FR@5 GCR** | FR@15 Std | **FR@15 GCR** |
+| Repository     | HR@1 Std | **HR@1 GCR** | FR@5 Std | **FR@5 GCR** | FR@10 Std | **FR@10 GCR** |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Click**      | 67% | **87%** | 56.1% | **63.3%** (+7.2) | 66.7% | **73.9%** (+7.2) |
 | **PyTest**     | 27% | **33%** | 26.7% | **46.7%** (+20.0) | 26.7% | **53.3%** (+26.7) |
@@ -176,21 +188,13 @@ Fresh from-scratch run on **NVIDIA RTX A6000** (49GB VRAM) via Thunder Compute.
 
 ### NDCG — Normalized Discounted Cumulative Gain
 
-| Repository     | Std RAG @5 | **GCR @5** | Std RAG @15 | **GCR @15** |
+| Repository     | Std RAG @5 | **GCR @5** | Std RAG @10 | **GCR @10** |
 |:---|:---:|:---:|:---:|:---:|
-| **Click**      | 1.257 | **1.695** (+0.438) | 1.919 | **2.369** (+0.450) |
-| **PyTest**     | 0.753 | **0.907** (+0.155) | 1.178 | **1.238** (+0.060) |
-| **Sklearn**    | 0.264 | **0.522** (+0.257) | 0.435 | **0.652** (+0.217) |
-| **Django**     | 0.481 | **1.317** (+0.836) | 0.611 | **1.807** (+1.196) |
-| **Average**    | 0.689 | **1.110** (+0.421) | 1.036 | **1.517** (+0.481) |
-
-### Graph Contribution
-
-| Repository | Graph Hit Rate | Avg Graph Chunks/Query |
-|:---|:---:|:---:|
-| **Click** | **73%** | 2.4 |
-
-**Key Insight:** GraphCodeRAG's hybrid retrieval consistently outperforms standard vector-only RAG across all repositories and K values. Django showed the largest improvement (**+0.361 MRR@5, +40pp File Recall**) where deep structural relationships in a 300k LOC codebase benefit most from graph traversal.
+| **Click**      | 0.553 | **0.670** (+0.117) | 0.597 | **0.711** (+0.115) |
+| **PyTest**     | 0.267 | **0.395** (+0.129) | 0.267 | **0.415** (+0.148) |
+| **Sklearn**    | 0.109 | **0.226** (+0.117) | 0.130 | **0.226** (+0.096) |
+| **Django**     | 0.233 | **0.604** (+0.371) | 0.233 | **0.604** (+0.371) |
+| **Average**    | 0.290 | **0.474** (+0.183) | 0.307 | **0.489** (+0.182) |
 
 ---
 
@@ -200,7 +204,6 @@ All settings are controlled via a `.env` file:
 
 ```env
 # Free local mode (default — no API keys needed)
-USE_LOCAL_EMBEDDINGS=true
 USE_LOCAL_LLM=true
 LOCAL_LLM_MODEL=qwen2.5-coder:7b-instruct
 
@@ -208,9 +211,6 @@ LOCAL_LLM_MODEL=qwen2.5-coder:7b-instruct
 NEO4J_URI=bolt://localhost:7687
 NEO4J_USER=neo4j
 NEO4J_PASSWORD=your-neo4j-password
-
-# Vector backend: "faiss" or "chroma"
-VECTOR_BACKEND=faiss
 
 # Gemini (for LLM-as-Judge evaluation)
 GEMINI_API_KEY=your-key-here
@@ -228,9 +228,9 @@ JUDGE_MODEL=gemini-2.0-flash-lite
 The production deployment includes the following security measures:
 - **CORS**: Restricted to `localhost:8000` origins only
 - **SSRF Prevention**: Repository URL ingestion validates against an allowlist
-- **Path Traversal**: File content API resolves paths against the repo root
-- **XSS Mitigation**: DOMPurify sanitizes all LLM output; HTML-escaping on search results
-- **Exception Safety**: Raw error strings are never leaked in HTTP 500 responses
+- **Path Traversal**: File content API only serves files inside the active workspace's repo
+- **XSS Mitigation**: DOMPurify sanitizes all LLM output; HTML-escaping on names, paths and search results
+- **Exception Safety**: Error details go to the server log, not to the browser
 
 ---
 
