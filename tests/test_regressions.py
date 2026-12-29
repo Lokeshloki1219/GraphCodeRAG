@@ -15,9 +15,9 @@ from graphcoderag.app import api
 from graphcoderag.evaluation.metrics import compute_ndcg_at_k
 from graphcoderag.ingestion.ast_parser import CodeParser
 from graphcoderag.ingestion.code_chunker import CodeChunk, CodeChunker
-from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
+from graphcoderag.ingestion.dependency_extractor import extract_references
 from graphcoderag.ingestion.file_scanner import scan_repository
-from graphcoderag.ingestion.link_resolver import link_by_name
+from graphcoderag.ingestion.link_resolver import resolve_links
 from graphcoderag.retrieval import graph_retriever
 from graphcoderag.retrieval.query_analyzer import QueryAnalyzer
 from graphcoderag.storage import embedding, faiss_store, graph_store
@@ -68,7 +68,8 @@ def _parse(source=SOURCE):
     parser = CodeParser()
     tree = parser.parse_source(source)
     chunks = CodeChunker().chunk_file("app.py", parser.extract_functions_and_classes(tree, source), source)
-    return chunks, DependencyExtractor().extract_from_file(tree, source, "app.py")
+    links, _ = resolve_links(["app.py"], chunks, extract_references(tree, source, "app.py"))
+    return chunks, links
 
 
 # ── Evaluation ──
@@ -132,15 +133,15 @@ def test_scanner_ignores_folder_names_above_the_repo(tmp_path):
     assert [Path(f.rel_path).as_posix() for f in scan_repository(str(repo))] == ["pkg/a.py"]
 
 
-def test_edges_use_the_same_names_as_nodes():
-    chunks, edges = _parse()
-    names = {c.display_name for c in chunks}
-    calls = {(e.source_name, e.target_name) for e in edges if e.edge_type == "CALLS"}
-    contains = {(e.source_name, e.target_name) for e in edges if e.edge_type == "CONTAINS"}
-    assert {("Runner.run", "Runner.help"), ("Runner.run", "shared"), ("Fast.go", "Fast.stop"),
-            ("shared", "Runner")} <= calls
-    assert ("Runner", "Runner.run") in contains
-    assert {name for pair in contains for name in pair} <= names
+def test_links_join_functions_methods_and_classes():
+    chunks, links = _parse()
+    names = {c.chunk_id: c.display_name for c in chunks}
+    calls = {(names[a], names[b]) for a, b, kind, _ in links if kind == "CALLS"}
+    contains = {(names[a], names[b]) for a, b, kind, _ in links if kind == "CONTAINS"}
+    assert calls == {("Runner.run", "Runner.help"), ("Runner.run", "shared"), ("Fast.go", "Fast.stop"),
+                     ("shared", "Runner")}
+    assert contains == {("Runner", "Runner.help"), ("Runner", "Runner.run"),
+                        ("Fast", "Fast.go"), ("Fast", "Fast.stop")}
 
 
 def test_clones_of_different_owners_and_branches_do_not_share_a_folder():
@@ -203,12 +204,12 @@ def test_a_large_graph_result_is_scored_by_its_best_part(monkeypatch):
 
 def test_search_uses_the_graph_beside_its_index():
     from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
-    chunks, edges = _parse()
+    chunks, links = _parse()
     for name in ("with", "without"):
         faiss_store.FaissVectorStore(name).add_chunks(chunks)
     folder = faiss_store.FaissVectorStore("with").index_dir
     with graph_store.GraphStore(folder, create=True) as graph:
-        graph.replace(chunks, link_by_name(chunks, edges), {})
+        graph.replace(chunks, links, {})
 
     found = HybridRetriever(collection_name="with")
     ids = {c.display_name: c.chunk_id for c in chunks}

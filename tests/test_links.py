@@ -10,6 +10,9 @@ from graphcoderag.ingestion.languages import LANGUAGES
 from graphcoderag.ingestion.link_resolver import resolve_links
 from graphcoderag.ingestion.pipeline import parse_repository
 
+CORE = "def run():\n    pass\n\nclass Base:\n    def save(self):\n        pass\n"
+GO = "\ndef go():\n    "
+
 
 def _repo(folder, files):
     for name, source in files.items():
@@ -41,23 +44,11 @@ def test_chunks_know_their_language(tmp_path, monkeypatch):
     assert all("other" not in c.to_embedding_text().replace("b.other", "") for c in repo.chunks)
 
 
-def test_links_by_name(tmp_path):
-    repo = _repo(tmp_path, {
-        "a.py": "import os\nfrom b import helper, Base\n\n"
-                "class Kid(Base, dict):\n    def go(self):\n        helper()\n        near()\n\n"
-                "class Odd(dict):\n    pass\n\n"
-                "def near():\n    near()\n",
-        "b.py": "def helper():\n    pass\n\nclass Base:\n    pass\n",
-    })
-    assert _named(repo) == {
-        ("a.py:module_level", "IMPORTS", "outside:os:os"),
-        ("a.py:module_level", "IMPORTS", "b.py:helper"),
-        ("a.py:module_level", "IMPORTS", "b.py:Base"),
-        ("a.py:Kid", "CONTAINS", "a.py:Kid.go"),
-        ("a.py:Kid.go", "CALLS", "a.py:near"),     # helper is in another file: no link
-        ("a.py:Kid", "INHERITS", "b.py:Base"),     # dict is left out, one base is in the repo
-        ("a.py:Odd", "INHERITS", "outside::dict"),
-    }
+def test_loading_a_folder_links_across_files(tmp_path):
+    repo = _repo(tmp_path, {"pkg/__init__.py": "", "pkg/core.py": CORE,
+                            "pkg/a.py": "from .core import run" + GO + "run()\n    nope()\n"})
+    assert ("pkg/a.py:go", "CALLS", "pkg/core.py:run") in _named(repo)
+    assert repo.counts == {"linked": 1, "outside": 0, "unresolved": 1}
 
 
 def test_one_unreadable_file_does_not_stop_the_load(tmp_path, monkeypatch):
@@ -75,10 +66,6 @@ def test_one_unreadable_file_does_not_stop_the_load(tmp_path, monkeypatch):
 
 
 # ── Exact links ──
-
-CORE = "def run():\n    pass\n\nclass Base:\n    def save(self):\n        pass\n"
-GO = "\ndef go():\n    "
-
 
 def _resolve(files):
     parser, chunker, chunks, references = CodeParser(), CodeChunker(), [], []

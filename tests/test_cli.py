@@ -33,6 +33,14 @@ def test_loading_a_repo_stores_its_index_and_graph(tmp_path):
         assert [r["name"] for r in graph.callers([graph.find("help")[0]["chunk_id"]])] == ["run"]
 
 
+def test_loading_shows_what_was_linked(tmp_path, capsys):
+    source = "import os\n\nclass A(dict):\n    def m(self):\n        run()\n\ndef run():\n    os.getcwd()\n    nope()\n"
+    run_ingestion.run_ingestion(_repo(tmp_path / "app", source))
+    shown = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert "Links 1 calls 1 imports 1 inheritance 1 contains" in shown
+    assert "Calls 1 linked 1 outside the repo 1 not resolved" in shown
+
+
 def test_two_repos_with_the_same_folder_name_both_stay(tmp_path):
     for parent in ("x", "y"):
         run_ingestion.run_ingestion(_repo(tmp_path / parent / "app"))

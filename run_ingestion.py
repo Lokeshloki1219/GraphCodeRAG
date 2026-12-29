@@ -20,7 +20,7 @@ from graphcoderag.ingestion.code_chunker import CodeChunk
 from graphcoderag.ingestion.file_scanner import clone_dir
 from graphcoderag.ingestion.pipeline import parse_repository
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
-from graphcoderag.storage.graph_store import LINK_KINDS, GraphStore
+from graphcoderag.storage.graph_store import GraphStore
 
 console = Console()
 
@@ -102,13 +102,12 @@ def run_ingestion(
     summary_table.add_row("[bold]Total[/bold]", f"[bold]{len(all_chunks)}[/bold]")
     console.print(summary_table)
 
-    edge_table = Table(title="Links Stored")
-    edge_table.add_column("Type", style="cyan")
-    edge_table.add_column("Count", style="green", justify="right")
-    for kind in LINK_KINDS:
-        edge_table.add_row(kind, str(stats[f"edges_{kind}"]))
-    edge_table.add_row("[bold]Total[/bold]", f"[bold]{stats['total_edges']}[/bold]")
-    console.print(edge_table)
+    if not skip_graph:
+        counts = stats["counts"]
+        console.print(f"\nLinks  {stats['edges_CALLS']:>7,} calls   {stats['edges_IMPORTS']:,} imports   "
+                      f"{stats['edges_INHERITS']:,} inheritance   {stats['edges_CONTAINS']:,} contains")
+        console.print(f"Calls  {counts['linked']:>7,} linked   {counts['outside']:,} outside the repo   "
+                      f"{counts['unresolved']:,} not resolved")
 
     # Show sample chunks
     if all_chunks:

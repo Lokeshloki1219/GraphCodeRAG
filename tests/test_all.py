@@ -1,6 +1,6 @@
 """
 Comprehensive test suite for GraphCodeRAG Phase 1 & 2.
-Tests all modules: config, file_scanner, ast_parser, code_chunker, and dependency_extractor.
+Tests all modules: config, file_scanner, ast_parser, code_chunker, dependency_extractor and link_resolver.
 """
 import sys
 import os
@@ -9,6 +9,7 @@ import pytest
 
 # Ensure the project root is in sys.path so graphcoderag can be imported
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from tests.test_links import linked
 
 # =========================================================================
 # TEST 1: Config imports
@@ -221,42 +222,30 @@ def test_code_chunker_display_name():
 
 
 # =========================================================================
-# TEST 5: Dependency Extractor
+# TEST 5: References and links
 # =========================================================================
-def test_dependency_extractor_imports():
-    from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
-    extractor = DependencyExtractor()
+def test_references_imports():
+    from graphcoderag.ingestion.dependency_extractor import extract_references
+    from graphcoderag.ingestion.ast_parser import CodeParser
 
     source = '''import os
 import sys as system
 from pathlib import Path
 from typing import List, Dict
 from . import utils
-from ..config import VALUE
+from ..config import VALUE as V
+from .all import *
 '''
-    from graphcoderag.ingestion.ast_parser import CodeParser
-    parser = CodeParser()
-    tree = parser.parse_source(source)
-
-    edges = extractor.extract_from_file(tree, source, "test.py")
-    import_edges = [e for e in edges if e.edge_type == "IMPORTS"]
-    target_names = [e.target_name for e in import_edges]
-
-    assert "os" in target_names, f"Should find 'os' import, got {target_names}"
-    assert "sys" in target_names or "system" in target_names, f"Should find 'sys' import, got {target_names}"
-    assert "Path" in target_names, f"Should find 'Path' import, got {target_names}"
-    assert "List" in target_names, f"Should find 'List' import, got {target_names}"
-    assert "Dict" in target_names, f"Should find 'Dict' import, got {target_names}"
+    found = extract_references(CodeParser().parse_source(source), source, "test.py")
+    assert {r.kind for r in found} == {"import"}
+    assert [(r.line, r.module, r.name, r.alias) for r in found] == [
+        (1, "os", "", ""), (2, "sys", "", "system"), (3, "pathlib", "Path", ""),
+        (4, "typing", "List", ""), (4, "typing", "Dict", ""), (5, ".", "utils", ""),
+        (6, "..config", "VALUE", "V"), (7, ".all", "*", "")]
 
 
-
-def test_dependency_extractor_calls():
-    from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
-    from graphcoderag.ingestion.ast_parser import CodeParser
-    extractor = DependencyExtractor()
-    parser = CodeParser()
-
-    source = '''
+def test_links_between_calls():
+    found = linked({"test.py": '''
 def alpha():
     beta()
     gamma(1, 2)
@@ -266,53 +255,27 @@ def beta():
 
 def gamma(a, b):
     return alpha()
-'''
-    tree = parser.parse_source(source)
-    edges = extractor.extract_from_file(tree, source, "test.py")
-    call_edges = [e for e in edges if e.edge_type == "CALLS"]
-
-    # alpha calls beta and gamma
-    alpha_calls = [(e.source_name, e.target_name) for e in call_edges if e.source_name == "alpha"]
-    assert ("alpha", "beta") in alpha_calls, f"alpha should call beta, got {alpha_calls}"
-    assert ("alpha", "gamma") in alpha_calls, f"alpha should call gamma, got {alpha_calls}"
-
-    # gamma calls alpha
-    gamma_calls = [(e.source_name, e.target_name) for e in call_edges if e.source_name == "gamma"]
-    assert ("gamma", "alpha") in gamma_calls, f"gamma should call alpha, got {gamma_calls}"
+'''})
+    assert found == {("test.py:alpha", "CALLS", "test.py:beta"),
+                     ("test.py:alpha", "CALLS", "test.py:gamma"),
+                     ("test.py:gamma", "CALLS", "test.py:alpha")}
 
 
-
-def test_dependency_extractor_containment():
-    from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
-    from graphcoderag.ingestion.ast_parser import CodeParser
-    extractor = DependencyExtractor()
-    parser = CodeParser()
-
-    source = '''
+def test_links_to_methods():
+    found = linked({"test.py": '''
 class MyClass:
     def method_a(self):
         pass
 
     def method_b(self):
         pass
-'''
-    tree = parser.parse_source(source)
-    edges = extractor.extract_from_file(tree, source, "test.py")
-    contain_edges = [e for e in edges if e.edge_type == "CONTAINS"]
-
-    pairs = [(e.source_name, e.target_name) for e in contain_edges]
-    assert ("MyClass", "MyClass.method_a") in pairs, f"MyClass should contain method_a, got {pairs}"
-    assert ("MyClass", "MyClass.method_b") in pairs, f"MyClass should contain method_b, got {pairs}"
+'''})
+    assert found == {("test.py:MyClass", "CONTAINS", "test.py:MyClass.method_a"),
+                     ("test.py:MyClass", "CONTAINS", "test.py:MyClass.method_b")}
 
 
-
-def test_dependency_extractor_inheritance():
-    from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
-    from graphcoderag.ingestion.ast_parser import CodeParser
-    extractor = DependencyExtractor()
-    parser = CodeParser()
-
-    source = '''
+def test_links_to_base_classes():
+    found = linked({"test.py": '''
 class Base:
     pass
 
@@ -321,52 +284,24 @@ class Child(Base):
 
 class Multi(Base, dict):
     pass
-'''
-    tree = parser.parse_source(source)
-    edges = extractor.extract_from_file(tree, source, "test.py")
-    inherit_edges = [e for e in edges if e.edge_type == "INHERITS"]
-
-    pairs = [(e.source_name, e.target_name) for e in inherit_edges]
-    assert ("Child", "Base") in pairs, f"Child should inherit Base, got {pairs}"
-    assert ("Multi", "Base") in pairs, f"Multi should inherit Base, got {pairs}"
-    assert ("Multi", "dict") in pairs, f"Multi should inherit dict, got {pairs}"
-
+'''})
+    assert found == {("test.py:Child", "INHERITS", "test.py:Base"),
+                     ("test.py:Multi", "INHERITS", "test.py:Base"),
+                     ("test.py:Multi", "INHERITS", "outside::dict")}
 
 
 @needs_click
 def test_full_pipeline_click():
-    """Parse all of Click without errors."""
-    from graphcoderag.ingestion.file_scanner import scan_repository
-    from graphcoderag.ingestion.ast_parser import CodeParser
-    from graphcoderag.ingestion.code_chunker import CodeChunker
-    from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
+    """Parse and link all of Click without errors."""
+    from graphcoderag.ingestion.pipeline import parse_repository
+    repo = parse_repository("data/repos/click")
+    assert repo.failed == []
+    assert {c.chunk_type for c in repo.chunks} == {"function", "class", "module"}
+    assert {kind for _, _, kind, _ in repo.links} == {"IMPORTS", "CALLS", "CONTAINS", "INHERITS"}
+    assert repo.counts["linked"] >= sum(kind == "CALLS" for _, _, kind, _ in repo.links)
 
-    files = scan_repository("data/repos/click")
-    parser = CodeParser()
-    chunker = CodeChunker()
-    dep_extractor = DependencyExtractor()
-
-    all_chunks = []
-    all_edges = []
-    errors = 0
-
-    for f in files:
-        try:
-            tree, src = parser.parse_file(f.abs_path)
-            nodes = parser.extract_functions_and_classes(tree, src)
-            chunks = chunker.chunk_file(f.rel_path, nodes, src)
-            edges = dep_extractor.extract_from_file(tree, src, f.rel_path)
-            all_chunks.extend(chunks)
-            all_edges.extend(edges)
-        except Exception:
-            errors += 1
-
-    assert errors == 0, f"Expected 0 errors, got {errors}"
-    assert {c.chunk_type for c in all_chunks} == {"function", "class", "module"}
-    assert {e.edge_type for e in all_edges} == {"IMPORTS", "CALLS", "CONTAINS", "INHERITS"}
-
-    # Every CONTAINS edge must join two chunks that exist
-    names = {(c.file_path, c.display_name) for c in all_chunks}
-    for e in all_edges:
-        if e.edge_type == "CONTAINS":
-            assert {(e.source_file, e.source_name), (e.source_file, e.target_name)} <= names, e
+    # Every link starts at a chunk, and ends at one unless it leaves the repo
+    ids = {c.chunk_id for c in repo.chunks if not c.is_child}
+    for src, dst, kind, _ in repo.links:
+        assert src in ids
+        assert dst in ids or dst.startswith("outside:") and kind in ("IMPORTS", "INHERITS")
