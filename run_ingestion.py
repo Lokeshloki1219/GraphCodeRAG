@@ -59,7 +59,9 @@ def run_ingestion(
     console.print(f"  [cyan]{len(repo.files)}[/cyan] files, [cyan]{len(all_chunks)}[/cyan] chunks, "
                   f"[cyan]{len(repo.links)}[/cyan] links ({len(repo.failed)} parse errors)\n")
 
-    vector_store = FaissVectorStore(cli_collection(repo_path))
+    collection = cli_collection(repo_path)
+    vector_store = FaissVectorStore(collection)
+    (vector_store.index_dir / "source.txt").write_text(str(Path(repo_path).resolve()), encoding="utf-8")
     with GraphStore(vector_store.index_dir, create=True) as graph:
         graph.clear()  # first, so that a failed load never leaves an older graph behind
 
@@ -108,6 +110,8 @@ def run_ingestion(
                       f"{stats['edges_INHERITS']:,} inheritance   {stats['edges_CONTAINS']:,} contains")
         console.print(f"Calls  {counts['linked']:>7,} linked   {counts['outside']:,} outside the repo   "
                       f"{counts['unresolved']:,} not resolved")
+
+    print(f"\nAsk about it with: python run_query.py --repo {collection} --query \"...\"")
 
     # Show sample chunks
     if all_chunks:

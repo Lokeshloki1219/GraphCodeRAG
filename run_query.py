@@ -274,6 +274,7 @@ def _ask_graph(target: str, repo: str, answer) -> int:
         print(e)
         return 1
     print(f"\n{unresolved:,} calls in this repository could not be resolved, so this list may be incomplete.")
+    print("Uses that are not calls, such as type hints or a function passed as a value, are not listed.")
     return 0
 
 

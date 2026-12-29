@@ -29,7 +29,7 @@ Links are followed exactly, across files: through imports, re-exports, `self`, `
 
 - In a random sample of 150 links between files in Click and pytest, all 150 were right. See [how this was checked](evaluation_results/link_accuracy_python.md).
 - It does **not** make search find more files so far. On our 30 questions about Click and pytest, exact links left file recall unchanged. See [Evaluation Results](#evaluation-results).
-- Calls on variables without a visible type are not linked. Every answer says how many calls could not be resolved.
+- Calls on variables are not linked, because their type is not read yet. Uses that are not calls, such as type hints, are not listed. Every answer says so, and how many calls could not be resolved.
 
 ---
 
@@ -82,15 +82,15 @@ ollama pull qwen2.5-coder:7b-instruct
 ### Usage
 
 ```bash
-# Ingest a Python repository
-python run_ingestion.py --repo-path data/repos/click
+# Load a Python repository: from GitHub, or from a folder on this computer
 python run_ingestion.py --repo-url https://github.com/pallets/click
+python run_ingestion.py --repo-path path/to/your/project
 # Every repository keeps its own index and graph, in its own folder
 
 # Query the codebase (CLI)
 python run_query.py --query "How does Click parse arguments?" --show-context
 python run_query.py --interactive
-python run_query.py --query "..." --repo click      # when several repositories are loaded
+python run_query.py --query "..." --repo click      # needed when several repositories are loaded
 
 # Ask the code graph (no LLM and no embedding model needed)
 python run_query.py --callers echo                  # who calls it?
@@ -111,7 +111,7 @@ python scripts/compute_final_metrics.py
 python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py tests/test_graph_store.py tests/test_cli.py
 ```
 
-**Coming from an older version?** Load your repositories again. Older loads have no graph file, so search works without the graph and the web app shows "No graph: load this repo again".
+**Coming from an older version?** Load your repositories again. Older loads have no graph file: the web app still searches them, but shows "No graph: load this repo again". The command line tools only see repositories loaded with this version.
 
 ---
 

@@ -46,6 +46,12 @@ def cli_repos() -> List[str]:
                   if (p / "index.faiss").exists() or (p / "graph.sqlite").exists())
 
 
+def _source(collection: str) -> str:
+    """The folder a command line repo was loaded from, saved by run_ingestion.py."""
+    file = Path(FAISS_INDEX_DIR) / collection / "source.txt"
+    return file.read_text(encoding="utf-8") if file.exists() else ""
+
+
 def pick_cli_repo(name: str = "") -> str:
     """The loaded repo with this folder name, or the only one. ValueError tells the user what to do."""
     repos = cli_repos()
@@ -56,7 +62,7 @@ def pick_cli_repo(name: str = "") -> str:
     if len(matches) == 1:
         return matches[0]
     problem = "Several repositories match." if matches else f'No loaded repository is called "{name}".'
-    listed = "\n".join(f"  {r}" for r in matches or repos)
+    listed = "\n".join(f"  {r}   {_source(r)}".rstrip() for r in matches or repos)
     raise ValueError(f"{problem} Choose one with --repo:\n{listed}")
 
 

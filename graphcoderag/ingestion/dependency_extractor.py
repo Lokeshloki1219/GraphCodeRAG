@@ -15,12 +15,12 @@ from typing import List
 @dataclass(frozen=True)
 class Reference:
     """A name used in a file, before it is known what it leads to."""
-    kind: str          # "call", "import" or "inherit"
+    kind: str          # "call" (also a decorator), "import" or "inherit"
     file: str
     line: int
     name: str          # call: "helper", "self.save", "super().save"; import: the name, "*" or ""
     module: str = ""   # import only, with its dots: "..core"
-    alias: str = ""
+    alias: str = ""    # import: its "as" name; inherit: the class that has this base
 
 
 def extract_references(tree, source_code: str, file: str) -> List[Reference]:
@@ -40,13 +40,18 @@ def extract_references(tree, source_code: str, file: str) -> List[Reference]:
         if node.type == "call":
             found.append(Reference("call", file, line, text(node.child_by_field_name("function"))))
 
+        elif node.type == "decorator":  # @deco; @deco() holds a call
+            if node.named_children[0].type in ("identifier", "attribute"):
+                found.append(Reference("call", file, line, text(node.named_children[0])))
+
         elif node.type == "class_definition":
             bases = node.child_by_field_name("superclasses")
             for base in bases.named_children if bases else []:
                 if base.type == "subscript":  # Base[int]
                     base = base.child_by_field_name("value")
                 if base.type in ("identifier", "attribute"):
-                    found.append(Reference("inherit", file, line, text(base)))
+                    found.append(Reference(
+                        "inherit", file, line, text(base), alias=text(node.child_by_field_name("name"))))
 
         elif node.type in ("import_statement", "import_from_statement"):
             module = text(node.child_by_field_name("module_name")).replace(" ", "")

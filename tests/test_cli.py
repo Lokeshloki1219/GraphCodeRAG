@@ -40,6 +40,7 @@ def test_loading_shows_what_was_linked(tmp_path, capsys):
     shown = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
     assert "Links 1 calls 1 imports 1 inheritance 1 contains" in shown
     assert "Calls 1 linked 1 outside the repo 1 not resolved" in shown
+    assert f"--repo {cli_collection(tmp_path / 'app')}" in " ".join(shown)
 
 
 def test_two_repos_with_the_same_folder_name_both_stay(tmp_path):
@@ -49,7 +50,10 @@ def test_two_repos_with_the_same_folder_name_both_stay(tmp_path):
     for name in ("app", ""):
         with pytest.raises(ValueError) as error:
             pick_cli_repo(name)
-        assert all(repo in str(error.value) for repo in cli_repos()) and "--repo" in str(error.value)
+        assert "--repo" in str(error.value)
+        for parent in ("x", "y"):  # the folder says which is which
+            folder = tmp_path / parent / "app"
+            assert f"{cli_collection(folder)}   {folder}" in str(error.value)
     assert pick_cli_repo(cli_repos()[0]) == cli_repos()[0]
 
 
@@ -141,20 +145,21 @@ def loaded(tmp_path, capsys):
     return ask
 
 
-NOTE = "1 calls in this repository could not be resolved, so this list may be incomplete."
+NOTE = ["1 calls in this repository could not be resolved, so this list may be incomplete.",
+        "Uses that are not calls, such as type hints or a function passed as a value, are not listed."]
 
 
 def test_callers_name_the_function_file_and_line(loaded):
     code, shown = loaded(run_query.show_callers, "echo")
     assert code == 0
     assert shown[:3] == ["echo tools.py:1", "called by", "start pkg/app.py:5"]
-    assert shown[-1] == NOTE
+    assert shown[-2:] == NOTE
     assert not any("main" in line for line in shown)
 
 
 def test_callers_of_nothing(loaded):
     code, shown = loaded(run_query.show_callers, "main")
-    assert code == 0 and "No callers found." in shown and shown[-1] == NOTE
+    assert code == 0 and "No callers found." in shown and shown[-2:] == NOTE
 
 
 def test_callers_of_a_class_point_to_impact(loaded):
@@ -165,18 +170,18 @@ def test_callers_of_a_class_point_to_impact(loaded):
 def test_impact_follows_callers_of_callers(loaded):
     code, shown = loaded(run_query.show_impact, "echo")
     # 1 step: start, and the file that imports echo. 2 steps: main
-    assert (code, shown) == (0, ["echo tools.py:1", "1 step 2 places in 1 file", "2 steps 1 place in 1 file", NOTE])
+    assert (code, shown) == (0, ["echo tools.py:1", "1 step 2 places in 1 file", "2 steps 1 place in 1 file", *NOTE])
 
 
 def test_impact_of_a_class_counts_callers_of_its_methods(loaded):
     code, shown = loaded(run_query.show_impact, "Box")
     # Lid inherits it, Lid.close calls Box.shut, and the file imports it
-    assert (code, shown) == (0, ["Box tools.py:4", "1 step 3 places in 1 file", NOTE])
+    assert (code, shown) == (0, ["Box tools.py:4", "1 step 3 places in 1 file", *NOTE])
 
 
 def test_impact_of_something_unused(loaded):
     _, shown = loaded(run_query.show_impact, "main")
-    assert shown == ["main pkg/app.py:12", "Nothing found that depends on it.", NOTE]
+    assert shown == ["main pkg/app.py:12", "Nothing found that depends on it.", *NOTE]
 
 
 def test_a_name_in_two_files_must_be_chosen(loaded):

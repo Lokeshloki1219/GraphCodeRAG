@@ -4,16 +4,27 @@ Checked on 2026-12-29 with the Click and pytest copies in `data/repos/`.
 
 | | Click | pytest |
 |---|---|---|
-| Calls linked | 580 | 2,098 |
+| Call links | 660 | 2,383 |
 | Imports, inheritance, contains | 388, 56, 375 | 1,782, 170, 1,908 |
-| Calls outside the repo | 630 | 2,588 |
-| Calls not resolved | 630 | 4,039 |
-| Load without embedding | 0.26 s | 0.98 s |
-| Neighbour lookup, median of 100 | 1.1 ms | 0.7 ms |
+| Calls outside the repo | 691 | 2,922 |
+| Calls not resolved | 640 | 4,065 |
+| Load without embedding | 0.49 s | 2.21 s |
+| Neighbour lookup, median of 100 | 2.0 ms | 1.6 ms |
 | File recall at 10, before and after | 0.789, 0.789 | 0.600, 0.600 |
 
 Exact links did not change file recall on any of the 30 questions. What they add is following
 calls across files, and answers to "who calls this?".
+
+## Changes after the review
+
+An independent review found gaps in the rules after the two samples below were read. The table
+above shows the numbers after the fixes. Compared with the links that were sampled:
+
+- 367 links are new: 324 from creating an object to its constructor, 43 mostly from decorators
+  without brackets (`@fixture`). I read 24 of the constructor links and about 30 of the others: all right.
+- 2 links in pytest were wrong and are gone. In both, `cls` was a variable, not the class around
+  it. They stayed inside one file, which the sample of 150 did not cover.
+- Every other link is unchanged, including all 150 in the sample.
 
 ## Links that were stored: 150 of 150 right
 
@@ -40,6 +51,7 @@ None breaks the rules. What they are:
 ## Known limits
 
 - A local variable or parameter that reuses the name of a function in the file links to that function.
+- With several base classes, the first one is searched to its end before the next. Python can choose differently when both share a base class.
 - A call links to the method of the declared class, not to subclasses that override it.
 - Calls through variables without a declared type are not linked.
 

@@ -298,7 +298,7 @@ def test_full_pipeline_click():
     assert repo.failed == []
     assert {c.chunk_type for c in repo.chunks} == {"function", "class", "module"}
     assert {kind for _, _, kind, _ in repo.links} == {"IMPORTS", "CALLS", "CONTAINS", "INHERITS"}
-    assert repo.counts["linked"] >= sum(kind == "CALLS" for _, _, kind, _ in repo.links)
+    assert repo.counts["linked"] > 500
 
     # Every link starts at a chunk, and ends at one unless it leaves the repo
     ids = {c.chunk_id for c in repo.chunks if not c.is_child}

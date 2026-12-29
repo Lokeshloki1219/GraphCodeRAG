@@ -3,7 +3,7 @@ import builtins
 import re
 import sys
 from collections import defaultdict
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 from graphcoderag.ingestion.code_chunker import CodeChunk
 from graphcoderag.ingestion.dependency_extractor import Reference
@@ -59,21 +59,24 @@ class _Repo:
                 start -= 1
             self.by_module[".".join(parts[start:]).removesuffix(".__init__")].append(file)
 
-        self.imports = defaultdict(dict)                  # file -> local name -> (module, name)
+        # file, or chunk id of the function that holds the import -> local name -> (module, name)
+        self.imports = defaultdict(dict)
         self.stars = defaultdict(list)                    # file -> modules imported with *
         self.base_names = defaultdict(list)               # class chunk id -> (name, line)
         self._bases: Dict[str, List[CodeChunk]] = {}
         for r in references:
             file = _slashes(r.file)
             if r.kind == "inherit":
-                cls = self.class_at(file, r.line)
+                cls = self.class_at(file, r.line, r.alias)
                 if cls:
                     self.base_names[cls.chunk_id].append((r.name, r.line))
             elif r.kind == "import" and r.name == "*":
                 self.stars[file].append(r.module)
             elif r.kind == "import":
                 module = r.module if r.name or r.alias else r.module.split(".")[0]
-                self.imports[file][r.alias or r.name or module] = (module, r.name)
+                around = self.around(file, r.line)
+                scope = around[0].chunk_id if around and around[0].chunk_type == "function" else file
+                self.imports[scope][r.alias or r.name or module] = (module, r.name)
 
     # ── Lines to chunks ──
 
@@ -81,8 +84,31 @@ class _Repo:
         """Functions and classes around a line, the innermost first."""
         return [c for c in reversed(self.chunks[file]) if c.start_line <= line <= c.end_line]
 
-    def class_at(self, file: str, line: int) -> Optional[CodeChunk]:
-        return next((c for c in self.around(file, line) if c.chunk_type == "class"), None)
+    def class_at(self, file: str, line: int, name: str) -> Optional[CodeChunk]:
+        """The class `name` defined on this line. A class inside an `if` has no chunk."""
+        found = next((c for c in self.around(file, line) if c.chunk_type == "class"), None)
+        return found if found and found.name == name else None
+
+    def own_class(self, around: List[CodeChunk], name: str) -> Optional[CodeChunk]:
+        """The class that `self` or `cls` stands for: the first argument of the method around."""
+        for c in around:
+            if c.chunk_type == "class":  # in a method without a chunk of its own, as under an `if`
+                return c if name == "self" else None
+            if re.search(rf"^\s*{name}\s*(:[^=\n]+)?=[^=]|\bas {name}\s*($|[:,)])|\bfor {name} in\b",
+                         c.source_code, re.M):
+                return None  # the name is given another value
+            signature = re.sub(r"#.*", "", c.signature or "")
+            if re.search(rf"[(,*]\s*{name}\s*[,:=)]", signature):
+                is_first = re.search(rf"\(\s*{name}\b", signature)
+                return self.parent[c.chunk_id] if is_first and _is_class(self.parent[c.chunk_id]) else None
+        return None
+
+    def import_of(self, file: str, name: str, line: int) -> Optional[Tuple[str, str]]:
+        """The (module, name) behind an imported name, in the functions around the line or the file."""
+        for scope in (*(c.chunk_id for c in self.around(file, line)), file):
+            if name in self.imports.get(scope, ()):
+                return self.imports[scope][name]
+        return None
 
     def source_at(self, file: str, line: int) -> Optional[CodeChunk]:
         """Where a call on this line starts: the outermost function, a class, or the module."""
@@ -100,10 +126,13 @@ class _Repo:
             return self._file_or_package("/".join(folder + name.split(".") if name else folder))
         if module.split(".")[0] in sys.stdlib_module_names:
             return []
-        found = self.by_module.get(module, [])
+        found = [f for f in self.by_module.get(module, []) if self._can_import(file, f)]
         if not found and "." in module:
             path = "/" + module.replace(".", "/")
-            found = [f for f in self.files if f"/{f}".endswith((path + ".py", path + "/__init__.py"))]
+            for end in (path + ".py", path + "/__init__.py"):
+                # Inside a package the full name is needed: django.views is not sdk/django/views.py
+                found += [f for f in self.files if f"/{f}".endswith(end)
+                          and not self._is_package(f"/{f}"[1:-len(end)])]
 
         def shared_folders(other: str) -> int:
             count = 0
@@ -115,6 +144,15 @@ class _Repo:
         nearest = max(map(shared_folders, found), default=0)
         return [f for f in found if shared_folders(f) == nearest]
 
+    def _is_package(self, folder: str) -> bool:
+        return f"{folder}/__init__.py" in self.files
+
+    def _can_import(self, file: str, target: str) -> bool:
+        """False for package code and a single file elsewhere: `import redis` is not examples/redis.py."""
+        folder = target.rpartition("/")[0]
+        return (not self._is_package(file.rpartition("/")[0]) or self._is_package(folder)
+                or not folder or folder.split("/")[-1] == "src" or file.startswith(folder + "/"))
+
     def _file_or_package(self, path: str) -> List[str]:
         options = (f"{path}/__init__.py".lstrip("/"), f"{path}.py")
         return [f for f in options if f in self.files][:1]
@@ -125,7 +163,7 @@ class _Repo:
 
     # ── Names to targets ──
 
-    def imported(self, file: str, module: str, name: str, seen=()) -> Target:
+    def imported(self, file: str, module: str, name: str, seen: Optional[Set] = None) -> Target:
         """What `from module import name` gives, or `import module` without a name."""
         files = self.module_files(module, file)
         if name and not files:  # a folder without __init__.py
@@ -134,11 +172,12 @@ class _Repo:
             return None
         return self.in_module(files[0], name, seen) if name else files[0]
 
-    def in_file(self, file: str, name: str, seen=()) -> Target:
+    def in_file(self, file: str, name: str, seen: Optional[Set] = None) -> Target:
         """A file-level name: defined there, imported there, or imported with a star."""
+        seen = set() if seen is None else seen  # shared by the whole lookup: each file is asked once
         if (file, name) in seen:
             return None
-        seen = (*seen, (file, name))
+        seen.add((file, name))
         if name in self.top[file]:
             return self.top[file][name]
         if name in self.imports[file]:
@@ -150,7 +189,7 @@ class _Repo:
                 return target
         return None
 
-    def in_module(self, file: str, name: str, seen=()) -> Target:
+    def in_module(self, file: str, name: str, seen: Optional[Set] = None) -> Target:
         """`module.name`, where a package also holds the files in its folder."""
         target = self.in_file(file, name, seen)
         if target is None and file.endswith("__init__.py"):
@@ -187,12 +226,18 @@ class _Repo:
             return self.member(cls, name.removeprefix("super()."), inherited_only=True) if cls else None
 
         first, *rest = name.split(".")
-        if cls and first == "cls" or cls and first == "self" and rest:
-            target = cls
+        for outer in around:
+            if outer.chunk_type != "function":
+                continue
+            inner = [c for c in self.inside[outer.chunk_id] if c.name == first]
+            if inner:
+                target = inner[-1]
+                break
+            if first in self.imports.get(outer.chunk_id, ()):
+                target = self.imported(file, *self.imports[outer.chunk_id][first])
+                break
         else:
-            local = [c for outer in around if outer.chunk_type == "function"
-                     for c in reversed(self.inside[outer.chunk_id]) if c.name == first]
-            target = local[0] if local else self.in_file(file, first)
+            target = self.own_class(around, first) if first in ("self", "cls") else self.in_file(file, first)
         for part in rest:
             if isinstance(target, str):
                 target = self.in_module(target, part)
@@ -241,7 +286,7 @@ def resolve_links(
                 add(source, target.chunk_id, "IMPORTS", r.line)
 
         elif r.kind == "inherit":
-            source = repo.class_at(file, r.line)
+            source = repo.class_at(file, r.line, r.alias)
             if source:
                 target = repo.follow(file, r.name, r.line)
                 target_id = target.chunk_id if _is_class(target) else f"outside::{r.name}"
@@ -257,15 +302,19 @@ def resolve_links(
             if isinstance(target, CodeChunk):
                 counts["linked"] += 1
                 add(source, target.chunk_id, "CALLS", r.line)
-            elif plain and _is_outside_call(repo, file, r.name):
+                constructor = repo.member(target, "__init__") if _is_class(target) else None
+                if constructor:
+                    add(source, constructor.chunk_id, "CALLS", r.line)
+            elif plain and _is_outside_call(repo, file, r.name, r.line):
                 counts["outside"] += 1
             else:
                 counts["unresolved"] += 1
     return [(src, dst, kind, line) for (src, dst, kind), line in links.items()], counts
 
 
-def _is_outside_call(repo: _Repo, file: str, name: str) -> bool:
+def _is_outside_call(repo: _Repo, file: str, name: str, line: int) -> bool:
     first = name.split(".")[0]
-    if first in repo.imports[file]:
-        return repo.is_outside(file, *repo.imports[file][first])
+    imported = repo.import_of(file, first, line)
+    if imported:
+        return repo.is_outside(file, *imported)
     return first == name and hasattr(builtins, name)

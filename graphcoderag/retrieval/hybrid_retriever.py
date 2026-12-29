@@ -71,8 +71,12 @@ class HybridRetriever:
         --skip-vector can leave an older index beside a newer graph.
         """
         known = self.vector_retriever.store.metadata
-        return [g for g in self.graph_retriever.expand_from_chunk_ids(seed_ids, **options)
-                if g.chunk_id in known]
+        try:
+            found = self.graph_retriever.expand_from_chunk_ids(seed_ids, **options)
+        except GraphNotLoaded as e:
+            logger.warning(f"Graph store unavailable ({e}), using vector results only")
+            return []
+        return [g for g in found if g.chunk_id in known]
 
     def retrieve(
         self,

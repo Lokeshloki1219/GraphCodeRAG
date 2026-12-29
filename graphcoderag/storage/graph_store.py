@@ -51,12 +51,13 @@ class GraphStore:
             raise GraphNotLoaded()
         if create:
             path.parent.mkdir(parents=True, exist_ok=True)
-        # isolation_level=None: transactions are only the explicit ones in _write
-        self._db = sqlite3.connect(
-            path.as_uri() + ("?mode=rwc" if create else "?mode=ro"), uri=True, isolation_level=None)
-        self._db.row_factory = sqlite3.Row
-        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        self._connect(path, "rwc" if create else "ro")
         if create:
+            if self._is_damaged():  # the graph is about to be replaced anyway
+                self.close()
+                path.unlink()
+                self._connect(path, "rwc")
+            version = self._version()
             with self._write():
                 if version not in (0, FORMAT):
                     for table in ("node", "link", "info"):
@@ -64,9 +65,31 @@ class GraphStore:
                     self._db.execute("PRAGMA user_version = 0")
                 for statement in SCHEMA:
                     self._db.execute(statement)
-        elif version != FORMAT:
+            return
+        try:
+            loaded = self._version() == FORMAT
+        except sqlite3.DatabaseError as e:
+            self.close()
+            raise GraphNotLoaded() from e
+        if not loaded:
             self.close()
             raise GraphNotLoaded()
+
+    def _connect(self, path: Path, mode: str) -> None:
+        # isolation_level=None: transactions are only the explicit ones in _write
+        self._db = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+
+    def _version(self) -> int:
+        return self._db.execute("PRAGMA user_version").fetchone()[0]
+
+    def _is_damaged(self) -> bool:
+        try:
+            return self._db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok"
+        except sqlite3.OperationalError:  # locked by another load: not damaged
+            raise
+        except sqlite3.DatabaseError:
+            return True
 
     def __enter__(self):
         return self
@@ -80,7 +103,12 @@ class GraphStore:
         return self._db
 
     def _rows(self, sql: str, values) -> List[Dict[str, Any]]:
-        return [dict(row) for row in self._db.execute(sql, values)]
+        try:
+            return [dict(row) for row in self._db.execute(sql, values)]
+        except sqlite3.DatabaseError as e:
+            if type(e) is sqlite3.DatabaseError:  # damaged file; mistakes in the SQL are subclasses
+                raise GraphNotLoaded() from e
+            raise
 
     def _empty(self):
         for table in ("node", "link", "info"):

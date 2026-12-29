@@ -133,6 +133,19 @@ def test_a_missing_cleared_or_older_graph_asks_to_load_again(tmp_path):
         assert store.find("go")
 
 
+def test_a_damaged_graph_asks_to_load_again_and_loading_repairs_it(folder):
+    file = folder / "graph.sqlite"
+    whole = file.read_bytes()
+    for damaged in (b"garbage" * 1000, whole[:4096] + b"\xff" * (len(whole) - 4096)):
+        file.write_bytes(damaged)
+        with pytest.raises(GraphNotLoaded, match="Load it again"):
+            with GraphStore(folder) as store:
+                store.find("go")
+        _load(folder)
+        with GraphStore(folder) as store:
+            assert store.find("go")
+
+
 def test_two_repos_do_not_share_a_graph(tmp_path):
     _load(tmp_path / "one")
     with pytest.raises(GraphNotLoaded):

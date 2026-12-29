@@ -266,6 +266,17 @@ def test_status_and_graph_view_use_the_active_repos_graph(ingested):
     assert api.get_graph() == {"nodes": [], "edges": []}
 
 
+def test_a_damaged_graph_does_not_stop_search_or_loading(ingested):
+    from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+    wm, repo = ingested
+    index = api._store(wm.get_active())
+    (index.index_dir / "graph.sqlite").write_bytes(b"garbage" * 1000)
+    assert api.get_stats()["graph"] is False
+    assert HybridRetriever(collection_name=index.collection_name).retrieve("Runner")
+    assert api._ingest_and_create_workspace(wm, str(repo)) is None
+    assert api.get_stats()["graph"] is True
+
+
 def test_status_without_a_repo():
     assert api.get_stats()["graph"] is False and api.get_stats()["workspace"] is None
 

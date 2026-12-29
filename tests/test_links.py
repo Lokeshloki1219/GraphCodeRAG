@@ -136,6 +136,23 @@ KID = "from .core import Base\n\nclass Kid(Base):\n    def "
                  ("b.py:go", "CALLS", "src/pkg/core.py:run"), id="end of a path"),
     pytest.param({"a.py": "def good():\n    pass\n\ndef bad(:\n" + GO + "good()\n"},
                  ("a.py:go", "CALLS", "a.py:good"), id="broken syntax"),
+    pytest.param({"a.py": "def deco(f):\n    pass\n\n@deco\ndef went():\n    pass\n"},
+                 ("a.py:went", "CALLS", "a.py:deco"), id="decorator without brackets"),
+    pytest.param({"a.py": "class A:\n    def __init__(self):\n        pass\n\nclass B(A):\n    pass\n" + GO + "B()\n"},
+                 ("a.py:go", "CALLS", "a.py:A.__init__"), id="creating an object calls its constructor"),
+    pytest.param({"a.py": "class A:\n    @classmethod\n    def make(cls):\n        def inner():\n"
+                          "            cls.load()\n    def load(self):\n        pass\n"},
+                 ("a.py:A.make", "CALLS", "a.py:A.load"), id="cls in an inner function"),
+    pytest.param({"a.py": "class A:\n    def go(  # note\n        self\n    ):\n        \"\"\"Good for self.\"\"\"\n"
+                          "        self.load()\n    def load(self):\n        pass\n"},
+                 ("a.py:A.go", "CALLS", "a.py:A.load"), id="comment before self"),
+    pytest.param({"a.py": "class A:\n    if X:\n        def go(self):\n            self.load()\n"
+                          "    def load(self):\n        pass\n"},
+                 ("a.py:A", "CALLS", "a.py:A.load"), id="method in an if"),
+    pytest.param({"ns/pkg/__init__.py": "", "ns/pkg/core.py": CORE, "b.py": "from ns.pkg.core import run" + GO + "run()\n"},
+                 ("b.py:go", "CALLS", "ns/pkg/core.py:run"), id="package in a folder without __init__.py"),
+    pytest.param({"src/one.py": CORE, "tests/__init__.py": "", "tests/a.py": "from one import run" + GO + "run()\n"},
+                 ("tests/a.py:go", "CALLS", "src/one.py:run"), id="single file in src"),
 ])
 def test_links_that_must_be_found(files, link):
     assert link in linked(files)
@@ -184,6 +201,53 @@ def test_two_equally_near_files_make_no_link():
         "a.py": "from util import run" + GO + "run()\n"})
     assert links == []
     assert counts == {"linked": 0, "outside": 0, "unresolved": 1}
+
+
+X_Y = {"x.py": "def run():\n    pass\n", "y.py": "def run():\n    pass\n"}
+
+
+def _calls(files):
+    return {(src, dst) for src, kind, dst in linked(files) if kind == "CALLS"}
+
+
+def test_an_import_counts_only_in_its_function():
+    assert _calls({**X_Y, "a.py": "def a():\n    from x import run\n    run()\n\n"
+                                  "def b():\n    from y import run\n    run()\n"}) == {
+        ("a.py:a", "x.py:run"), ("a.py:b", "y.py:run")}
+    assert _calls({**X_Y, "a.py": "def run():\n    pass\n\ndef a():\n    from x import run\n    run()\n\n"
+                                  "def b():\n    run()\n"}) == {("a.py:a", "x.py:run"), ("a.py:b", "a.py:run")}
+
+
+@pytest.mark.parametrize("method", [
+    "def go(self):\n        from os import path as cls\n        cls()\n",
+    "def go(self, cls):\n        cls()\n",
+    "@classmethod\n    def go(cls):\n        cls = other()\n        cls()\n",
+    "def go(self):\n        cls()\n",
+])
+def test_cls_is_the_class_only_as_the_methods_own_argument(method):
+    assert _calls({"a.py": "class A:\n    " + method}) == set()
+
+
+def test_a_class_in_an_if_does_not_lend_its_base_to_the_class_around_it():
+    found = linked({"a.py": CORE + "\nclass A:\n    def go(self):\n        if self:\n"
+                                   "            class T(Base):\n                pass\n        self.save()\n"})
+    assert found == {("a.py:Base", "CONTAINS", "a.py:Base.save"), ("a.py:A", "CONTAINS", "a.py:A.go")}
+
+
+def test_an_outside_package_is_not_a_repo_file_with_the_same_name():
+    assert _calls({"src/pkg/__init__.py": "", "src/pkg/a.py": "import redis" + GO + "redis.run()\n",
+                   "examples/redis.py": CORE}) == set()
+    inside = "sdk/integrations/django/"
+    assert _calls({"sdk/__init__.py": "", "sdk/integrations/__init__.py": "", inside + "__init__.py": "",
+                   inside + "views.py": CORE, inside + "a.py": "from django.views import run" + GO + "run()\n"}) == set()
+
+
+def test_many_files_that_star_import_each_other_finish():
+    import time
+    names = [f"m{i}" for i in range(8)]
+    started = time.perf_counter()
+    linked({f"{n}.py": "".join(f"from .{o} import *\n" for o in names if o != n) + "print()\n" for n in names})
+    assert time.perf_counter() - started < 1
 
 
 def test_an_untyped_variable_makes_no_link():
