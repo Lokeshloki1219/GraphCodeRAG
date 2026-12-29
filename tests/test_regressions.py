@@ -2,12 +2,8 @@
 Regression tests. Fast and offline: a stand-in embedder replaces the model download.
 
     python -m pytest tests/test_regressions.py
-
-The Neo4j test ERASES the database it is pointed at, so it only runs when
-NEO4J_TEST_URI names a throwaway one.
 """
 import hashlib
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -323,22 +319,3 @@ console.log(CodeViewer._highlightPython('return self.f("# no", x)'));"""
         '<span class="kw">return</span> <span class="pr">self</span>.f(<span class="st">"# no"</span>, x)',
     ]
 
-
-# ── Neo4j ──
-
-@pytest.mark.skipif(not os.getenv("NEO4J_TEST_URI"), reason="set NEO4J_TEST_URI to a throwaway database")
-def test_graph_links_methods_in_neo4j():
-    chunks, edges = _parse()
-    store = graph_store.GraphStore(uri=os.environ["NEO4J_TEST_URI"])
-    try:
-        store.clear()
-        store.store_chunks(chunks)
-        store.store_edges(edges)
-        stats = store.get_graph_stats()
-        ids = {c.display_name: c.chunk_id for c in chunks}
-        near = store.get_neighbors_by_chunk_ids_batch([ids["Runner.run"]], hops=1, edge_types=["CALLS"])
-    finally:
-        store.clear()
-        store.close()
-    assert stats["nodes_Function"] == sum(c.chunk_type == "function" for c in chunks)
-    assert {n["name"] for n in near} == {"Runner.help", "shared"}

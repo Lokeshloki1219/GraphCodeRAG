@@ -1,0 +1,147 @@
+"""Tests for the SQLite graph file. Fast and offline."""
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
+
+COUNTS = {"linked": 2, "outside": 1, "unresolved": 3}
+
+
+def _node(chunk_id, chunk_type="function", file_path="m.py", name=None, is_child=False):
+    return SimpleNamespace(
+        chunk_id=chunk_id, display_name=name or chunk_id, file_path=file_path, chunk_type=chunk_type,
+        parent_class="", start_line=1, end_line=2, docstring="", is_child=is_child)
+
+
+CHUNKS = [
+    _node("A", "class"), _node("A.save"), _node("go"), _node("top"), _node("other"),
+    _node("module m", "module", name="module_level"),
+    _node("module n", "module", "n.py", name="module_level"),
+    _node("part of go", is_child=True),
+]
+LINKS = [
+    ("A", "A.save", "CONTAINS", 2), ("go", "A.save", "CALLS", 7), ("top", "go", "CALLS", 9),
+    ("module m", "outside:os:os", "IMPORTS", 1), ("module n", "outside:os:os", "IMPORTS", 1),
+]
+
+
+def _load(folder, chunks=CHUNKS, links=LINKS):
+    with GraphStore(folder, create=True) as store:
+        store.replace(chunks, links, COUNTS)
+
+
+@pytest.fixture
+def folder(tmp_path):
+    path = tmp_path / "my répo #1"
+    _load(path)
+    return path
+
+
+@pytest.fixture
+def small(folder):
+    with GraphStore(folder) as store:
+        yield store
+
+
+def names(rows):
+    return {r["name"] for r in rows}
+
+
+def test_neighbours_carry_their_distance(small):
+    rows = small.get_neighbors_by_chunk_ids_batch(["A.save"], hops=2, edge_types=["CALLS"])
+    assert [(r["chunk_id"], r["distance"]) for r in rows] == [("go", 1), ("top", 2)]
+
+
+def test_neighbours_follow_every_kind_unless_told_otherwise(small):
+    assert names(small.get_neighbors_by_chunk_ids_batch(["A.save"], hops=1)) == {"A", "go"}
+    assert small.get_neighbors_by_chunk_ids_batch([]) == []
+
+
+def test_two_files_importing_the_same_package_are_two_steps_apart(small):
+    rows = small.get_neighbors_by_chunk_ids_batch(["module m"], hops=2, edge_types=["IMPORTS"])
+    assert [(r["chunk_id"], r["distance"]) for r in rows] == [("module n", 2)]
+
+
+def test_callers_and_impact(small):
+    assert [(r["name"], r["line"]) for r in small.callers(["A.save"])] == [("go", 7)]
+    assert small.callers(["A"]) == []
+    assert [(r["name"], r["distance"]) for r in small.impact(["A"])] == [("go", 1), ("top", 2)]
+    assert names(small.impact(["A"], depth=1)) == {"go"}
+
+
+def test_find_accepts_a_full_or_a_last_name(small):
+    assert names(small.find("A.save")) == names(small.find("save")) == {"A.save"}
+    assert names(small.find("save", file="m.py")) == {"A.save"}
+    assert small.find("save", file="other.py") == []
+    assert small.find("module_level") == []
+
+
+def test_find_matches_whole_path_parts_with_either_slash(tmp_path):
+    _load(tmp_path, [_node("a", file_path="src\\pkg\\utils.py", name="echo"),
+                     _node("b", file_path="src\\pkg\\my_utils.py", name="echo")], [])
+    with GraphStore(tmp_path) as store:
+        assert [r["chunk_id"] for r in store.find("echo", file="utils.py")] == ["a"]
+        assert [r["chunk_id"] for r in store.find("echo", file="pkg/utils.py")] == ["a"]
+
+
+def test_sample_returns_links_between_known_nodes(small):
+    assert {(s["a"]["name"], s["kind"], s["b"]["name"]) for s in small.sample()} == {
+        ("A", "CONTAINS", "A.save"), ("go", "CALLS", "A.save"), ("top", "CALLS", "go")}
+    assert len(small.sample(limit=1)) == 1
+
+
+def test_stats_keep_their_names(small):
+    assert small.get_graph_stats() == {
+        "nodes_Function": 4, "nodes_Class": 1, "nodes_Module": 2, "nodes_ExternalModule": 1,
+        "edges_CALLS": 2, "edges_IMPORTS": 2, "edges_CONTAINS": 1, "edges_INHERITS": 0,
+        "total_nodes": 8, "total_edges": 5, "counts": COUNTS}
+
+
+def test_a_failed_replace_leaves_no_half_written_graph(folder):
+    def broken():
+        yield LINKS[0]
+        raise ValueError("stop")
+    with GraphStore(folder, create=True) as store:
+        store.clear()
+        with pytest.raises(ValueError):
+            store.replace(CHUNKS, broken(), COUNTS)
+    with pytest.raises(GraphNotLoaded):
+        GraphStore(folder)
+
+
+def test_a_missing_cleared_or_older_graph_asks_to_load_again(tmp_path):
+    with pytest.raises(GraphNotLoaded, match="Load it again"):
+        GraphStore(tmp_path / "none")
+    assert not (tmp_path / "none").exists()
+
+    _load(tmp_path / "cleared")
+    with GraphStore(tmp_path / "cleared", create=True) as store:
+        store.clear()
+    with pytest.raises(GraphNotLoaded, match="Load it again"):
+        GraphStore(tmp_path / "cleared")
+
+    (tmp_path / "older").mkdir()
+    db = sqlite3.connect(tmp_path / "older" / "graph.sqlite")
+    db.executescript("CREATE TABLE node (old TEXT); PRAGMA user_version = 99")
+    db.close()
+    with pytest.raises(GraphNotLoaded, match="Load it again"):
+        GraphStore(tmp_path / "older")
+    _load(tmp_path / "older")
+    with GraphStore(tmp_path / "older") as store:
+        assert store.find("go")
+
+
+def test_two_repos_do_not_share_a_graph(tmp_path):
+    _load(tmp_path / "one")
+    with pytest.raises(GraphNotLoaded):
+        GraphStore(tmp_path / "two")
+
+
+def test_reading_while_the_repo_is_loaded_again(folder, small):
+    with GraphStore(folder, create=True) as writer:
+        writer.clear()
+        assert small.find("go") == []
+        writer.replace([_node("fresh")], [], COUNTS)
+    assert names(small.find("fresh")) == {"fresh"}

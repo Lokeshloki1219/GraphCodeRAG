@@ -1,323 +1,192 @@
 """
-Graph Store -- Neo4j interface for storing and querying the code knowledge graph.
+Graph Store -- one SQLite file per repository, holding its code graph.
 
-Responsibilities:
-- Connect to Neo4j and manage sessions
-- Create nodes (Function, Class, Module) with properties
-- Create edges (IMPORTS, CALLS, CONTAINS, INHERITS)
-- Execute Cypher queries for multi-hop traversal
-- Clear/reset the graph
-- Report graph statistics
-
-Fixed issues:
-- #1: Edge type allowlist prevents Cypher injection
-- #2: CALLS scoped by file_path; IMPORTS/INHERITS intentionally cross-file
-- #3: IMPORTS 2-phase: resolves to real nodes first, ExternalModule fallback
-- #9: UNWIND batching for 10-100x faster Neo4j writes
+Nodes are the parent chunks (functions, classes, module code). Links join two
+chunk ids and have a kind. A link to an outside package points to
+"outside:<module>:<name>", which has no node row, so it is never a result.
 
 Usage:
     from graphcoderag.storage.graph_store import GraphStore
-    store = GraphStore()
-    store.store_chunks(chunks)
-    store.store_edges(edges)
-    neighbors = store.get_neighbors_by_chunk_ids_batch([chunk_id], hops=2)
-    store.close()
+    with GraphStore(folder, create=True) as store:
+        store.replace(chunks, links, counts)
+    with GraphStore(folder) as store:
+        store.callers([chunk_id])
 """
-from typing import List, Dict, Any, Optional
-from neo4j import GraphDatabase
-from graphcoderag.config import NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD
+import sqlite3
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-# Fix #1: Allowlist of valid edge types to prevent Cypher injection
-ALLOWED_EDGE_TYPES = frozenset({"IMPORTS", "CALLS", "CONTAINS", "INHERITS"})
-ALLOWED_NODE_LABELS = frozenset({"Function", "Class", "Module", "CodeEntity"})
-NODE_LABELS_FOR_STATS = ["Function", "Class", "Module", "ExternalModule"]
+Link = Tuple[str, str, str, int]  # source id, target id, kind, line
+LINK_KINDS = ("CALLS", "IMPORTS", "CONTAINS", "INHERITS")
+
+FORMAT = 1  # 0 is a new or cleared graph
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS node (
+         chunk_id TEXT PRIMARY KEY, name TEXT, file_path TEXT, chunk_type TEXT,
+         language TEXT, parent_class TEXT, start_line INTEGER, end_line INTEGER, docstring TEXT)""",
+    """CREATE TABLE IF NOT EXISTS link (
+         src TEXT, dst TEXT, kind TEXT, line INTEGER,
+         PRIMARY KEY (src, dst, kind)) WITHOUT ROWID""",
+    "CREATE INDEX IF NOT EXISTS link_dst ON link(dst, kind)",
+    "CREATE TABLE IF NOT EXISTS info (key TEXT PRIMARY KEY, value INTEGER)",
+)
+
+
+class GraphNotLoaded(RuntimeError):
+    def __init__(self):
+        super().__init__("This repository has no graph. Load it again.")
+
+
+def _marks(values) -> str:
+    return ",".join("?" * len(values))
 
 
 class GraphStore:
-    """Neo4j graph database interface for the code knowledge graph."""
+    """The code graph of one repository, in <folder>/graph.sqlite."""
 
-    def __init__(self, uri=None, user=None, password=None):
-        self.driver = GraphDatabase.driver(
-            uri or NEO4J_URI,
-            auth=(user or NEO4J_USER, password or NEO4J_PASSWORD),
-        )
-        self._ensure_indexes()
+    def __init__(self, folder, create: bool = False):
+        """Open for reading, or with create=True for writing a new graph."""
+        path = Path(folder).resolve() / "graph.sqlite"
+        if not create and not path.is_file():
+            raise GraphNotLoaded()
+        if create:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        # isolation_level=None: transactions are only the explicit ones in _write
+        self._db = sqlite3.connect(
+            path.as_uri() + ("?mode=rwc" if create else "?mode=ro"), uri=True, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if create:
+            with self._write():
+                if version not in (0, FORMAT):
+                    for table in ("node", "link", "info"):
+                        self._db.execute(f"DROP TABLE IF EXISTS {table}")
+                    self._db.execute("PRAGMA user_version = 0")
+                for statement in SCHEMA:
+                    self._db.execute(statement)
+        elif version != FORMAT:
+            self.close()
+            raise GraphNotLoaded()
 
-    def _ensure_indexes(self):
-        """Create indexes for fast lookups on name, chunk_id, and file_path."""
-        with self.driver.session() as session:
-            # Composite indexes for name + file_path (Fix #2: scoped matching)
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:Function) ON (n.name)")
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:Function) ON (n.chunk_id)")
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:Function) ON (n.file_path)")
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:Class) ON (n.name)")
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:Class) ON (n.chunk_id)")
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:Class) ON (n.file_path)")
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:Module) ON (n.name)")
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:Module) ON (n.file_path)")
-            session.run("CREATE INDEX IF NOT EXISTS FOR (n:ExternalModule) ON (n.name)")
+    def __enter__(self):
+        return self
 
-    def clear(self):
-        """Delete all nodes and edges from the graph."""
-        with self.driver.session() as session:
-            session.run("MATCH (n) DETACH DELETE n")
+    def __exit__(self, *_):
+        self.close()
 
-    def store_chunks(self, chunks: list):
-        """
-        Store code chunks as nodes in the graph using UNWIND batching.
-        Fix #9: Batched operations instead of one-query-per-chunk.
+    def _write(self):
+        """A transaction: commits at the end, rolls back on an error."""
+        self._db.execute("BEGIN IMMEDIATE")
+        return self._db
 
-        Args:
-            chunks: List of CodeChunk objects.
-        """
-        # --- Two-Tier Chunking Filter ---
-        # The graph database only stores structural Parent chunks.
-        # Child chunks (is_child=True) are strictly for vector search dilution prevention.
-        parent_chunks = [c for c in chunks if not getattr(c, "is_child", False)]
+    def _rows(self, sql: str, values) -> List[Dict[str, Any]]:
+        return [dict(row) for row in self._db.execute(sql, values)]
 
-        with self.driver.session() as session:
-            # Batch by node label for type-safe MERGE
-            for chunk_type, label in [("function", "Function"), ("class", "Class"), ("module", "Module")]:
-                # Fix #1: label comes from hardcoded allowlist, never from user input
-                batch = [
-                    {
-                        "chunk_id": c.chunk_id,
-                        "name": c.display_name,
-                        "file_path": c.file_path,
-                        "start_line": c.start_line,
-                        "end_line": c.end_line,
-                        "docstring": c.docstring or "",
-                        "signature": c.signature or "",
-                        "parent_class": c.parent_class or "",
-                        "chunk_type": c.chunk_type,
-                    }
-                    for c in parent_chunks if c.chunk_type == chunk_type
-                ]
-                if not batch:
-                    continue
+    def _empty(self):
+        for table in ("node", "link", "info"):
+            self._db.execute(f"DELETE FROM {table}")
+        self._db.execute("PRAGMA user_version = 0")
 
-                session.run(
-                    f"""
-                    UNWIND $batch AS chunk
-                    MERGE (n:{label} {{chunk_id: chunk.chunk_id}})
-                    SET n.name = chunk.name,
-                        n.file_path = chunk.file_path,
-                        n.start_line = chunk.start_line,
-                        n.end_line = chunk.end_line,
-                        n.docstring = chunk.docstring,
-                        n.signature = chunk.signature,
-                        n.parent_class = chunk.parent_class,
-                        n.chunk_type = chunk.chunk_type
-                    """,
-                    batch=batch,
-                )
+    # ── Writing ──
 
-    def store_edges(self, edges: list):
-        """
-        Store dependency edges in the graph using batched operations.
+    def clear(self) -> None:
+        """Empty the graph and mark it as not loaded."""
+        with self._write():
+            self._empty()
 
-        Key design decisions:
-        - IMPORTS: Resolves to actual graph nodes first (cross-file bridges!),
-          falls back to ExternalModule only for truly external deps (stdlib etc.)
-        - INHERITS: Links to real Class/Function nodes first (any file),
-          falls back to ExternalModule for unresolved base classes.
-        - CALLS: Still same-file scoped to prevent false positives on common names.
-        - CONTAINS: Links existing class and method nodes; never creates nodes.
-        - All edge types validated against allowlist to prevent Cypher injection.
+    def replace(self, chunks: list, links: Iterable[Link], counts: Dict[str, int]) -> None:
+        """Swap in a new graph. Readers see the old one or the new one, never a mix."""
+        with self._write():
+            self._empty()
+            self._db.executemany(
+                "INSERT INTO node VALUES (?,?,?,?,?,?,?,?,?)",
+                [(c.chunk_id, c.display_name, c.file_path, c.chunk_type, getattr(c, "language", "python"),
+                  c.parent_class or "", c.start_line, c.end_line, c.docstring or "")
+                 for c in chunks if not c.is_child])
+            self._db.executemany("INSERT INTO link VALUES (?,?,?,?)", links)
+            self._db.executemany("INSERT INTO info VALUES (?,?)", counts.items())
+            self._db.execute(f"PRAGMA user_version = {FORMAT}")
 
-        Args:
-            edges: List of DependencyEdge objects.
-        """
-        # Separate edges by type for batched, type-specific queries
-        imports_batch = []
-        calls_batch = []
-        contains_batch = []
-        inherits_batch = []
-
-        for edge in edges:
-            if edge.edge_type not in ALLOWED_EDGE_TYPES:
-                continue
-
-            entry = {
-                "source_file": edge.source_file,
-                "source_name": edge.source_name,
-                "target_name": edge.target_name,
-                "target_module": edge.target_module,
-                "line_number": edge.line_number,
-            }
-
-            if edge.edge_type == "IMPORTS":
-                imports_batch.append(entry)
-            elif edge.edge_type == "CALLS":
-                calls_batch.append(entry)
-            elif edge.edge_type == "CONTAINS":
-                contains_batch.append(entry)
-            elif edge.edge_type == "INHERITS":
-                inherits_batch.append(entry)
-
-        with self.driver.session() as session:
-            # ── IMPORTS ──────────────────────────────────────────────────
-            # Phase 1: Try to resolve to ACTUAL nodes in the graph (cross-file bridges!)
-            # e.g., decorators.py imports "Command" → links to Class{Command, core.py}
-            if imports_batch:
-                session.run(
-                    """
-                    UNWIND $batch AS edge
-                    MATCH (a:Module {file_path: edge.source_file})
-                    MATCH (b {name: edge.target_name})
-                    WHERE b.chunk_id IS NOT NULL AND b <> a
-                    MERGE (a)-[r:IMPORTS]->(b)
-                    SET r.line_number = edge.line_number
-                    """,
-                    batch=imports_batch,
-                )
-                # Phase 2: For truly external deps (stdlib, third-party), create ExternalModule
-                session.run(
-                    """
-                    UNWIND $batch AS edge
-                    MATCH (a:Module {file_path: edge.source_file})
-                    WHERE NOT EXISTS {
-                        MATCH (a)-[:IMPORTS]->(x {name: edge.target_name})
-                        WHERE x.chunk_id IS NOT NULL
-                    }
-                    MERGE (b:ExternalModule {name: edge.target_name, module: edge.target_module})
-                    MERGE (a)-[r:IMPORTS]->(b)
-                    SET r.line_number = edge.line_number
-                    """,
-                    batch=imports_batch,
-                )
-
-            # ── CALLS ────────────────────────────────────────────────────
-            # Same-file scoped to prevent false positives with common names
-            if calls_batch:
-                session.run(
-                    """
-                    UNWIND $batch AS edge
-                    MATCH (a {name: edge.source_name, file_path: edge.source_file})
-                    MATCH (b {name: edge.target_name, file_path: edge.source_file})
-                    WHERE a <> b
-                    MERGE (a)-[r:CALLS]->(b)
-                    SET r.source_file = edge.source_file,
-                        r.line_number = edge.line_number
-                    """,
-                    batch=calls_batch,
-                )
-
-            # ── CONTAINS ─────────────────────────────────────────────────
-            if contains_batch:
-                session.run(
-                    """
-                    UNWIND $batch AS edge
-                    MATCH (a:Class {name: edge.source_name, file_path: edge.source_file})
-                    MATCH (b:Function {name: edge.target_name, file_path: edge.source_file})
-                    MERGE (a)-[r:CONTAINS]->(b)
-                    SET r.line_number = edge.line_number
-                    """,
-                    batch=contains_batch,
-                )
-
-            # ── INHERITS ─────────────────────────────────────────────────
-            # Phase 1: Try to find the actual Class/Function node (any file)
-            # e.g., Group inherits Command → links to Class{Command, core.py}
-            if inherits_batch:
-                session.run(
-                    """
-                    UNWIND $batch AS edge
-                    MATCH (a {name: edge.source_name, file_path: edge.source_file})
-                    MATCH (b {name: edge.target_name})
-                    WHERE b <> a AND b.chunk_id IS NOT NULL
-                    MERGE (a)-[r:INHERITS]->(b)
-                    SET r.source_file = edge.source_file,
-                        r.line_number = edge.line_number
-                    """,
-                    batch=inherits_batch,
-                )
-                # Phase 2: For unresolved (stdlib base classes), create ExternalModule
-                session.run(
-                    """
-                    UNWIND $batch AS edge
-                    MATCH (a {name: edge.source_name, file_path: edge.source_file})
-                    WHERE NOT EXISTS { MATCH (a)-[:INHERITS]->() }
-                    MERGE (b:ExternalModule {name: edge.target_name, module: edge.target_module})
-                    MERGE (a)-[r:INHERITS]->(b)
-                    SET r.source_file = edge.source_file,
-                        r.line_number = edge.line_number
-                    """,
-                    batch=inherits_batch,
-                )
+    # ── Reading ──
 
     def get_neighbors_by_chunk_ids_batch(
-        self, chunk_ids: List[str], hops: int = 2,
-        edge_types: Optional[List[str]] = None,
+        self, chunk_ids: List[str], hops: int = 2, edge_types: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Batch version: traverse graph from MULTIPLE chunk_ids in one query.
+        """Nodes within `hops` links of the given ones, in either direction, nearest first."""
+        ids, kinds = list(chunk_ids), list(edge_types or LINK_KINDS)
+        # Two branches: an OR over both directions cannot use the indexes well.
+        return self._rows(f"""
+            WITH RECURSIVE near(id, d) AS (
+              SELECT chunk_id, 0 FROM node WHERE chunk_id IN ({_marks(ids)})
+              UNION SELECT dst, d + 1 FROM near JOIN link ON src = id
+                    WHERE d < ? AND kind IN ({_marks(kinds)})
+              UNION SELECT src, d + 1 FROM near JOIN link ON dst = id
+                    WHERE d < ? AND kind IN ({_marks(kinds)}))
+            SELECT n.*, min(d) AS distance FROM near JOIN node n ON n.chunk_id = id
+            WHERE n.chunk_id NOT IN ({_marks(ids)})
+            GROUP BY n.chunk_id ORDER BY distance, n.chunk_id""",
+            [*ids, hops, *kinds, hops, *kinds, *ids])
 
-        Uses UNWIND to process all seeds in a single Cypher call.
+    def find(self, name: str, file: str = "") -> List[Dict[str, Any]]:
+        """Functions and classes with this full name, else methods with this last name."""
+        end = "/" + file.replace("\\", "/").lstrip("/")
+        for test in ("name = ?", "substr(name, -length(?1) - 1) = '.' || ?1"):
+            rows = self._rows(
+                f"SELECT * FROM node WHERE chunk_type != 'module' AND {test} "
+                "ORDER BY file_path, start_line", [name])
+            if file:
+                rows = [r for r in rows if ("/" + r["file_path"].replace("\\", "/")).endswith(end)]
+            if rows:
+                return rows
+        return []
 
-        Args:
-            chunk_ids: List of chunk IDs to start traversal from.
-            hops: Maximum traversal depth.
-            edge_types: Optional list of edge types to follow (e.g., ["CALLS", "IMPORTS"]).
-                        Filters out CONTAINS by default to reduce same-class noise.
+    def callers(self, ids: List[str]) -> List[Dict[str, Any]]:
+        """What calls these directly, with the line of the first call."""
+        return self._rows(f"""
+            SELECT n.*, min(l.line) AS line FROM link l JOIN node n ON n.chunk_id = l.src
+            WHERE l.kind = 'CALLS' AND l.dst IN ({_marks(ids)})
+            GROUP BY n.chunk_id ORDER BY n.file_path, line""", list(ids))
+
+    def impact(self, ids: List[str], depth: int = 3) -> List[Dict[str, Any]]:
+        """Everything that reaches these through calls, base classes or imports.
+
+        A class starts together with its methods, or callers of its methods would be missed.
         """
-        if not chunk_ids:
-            return []
+        return self._rows(f"""
+            WITH RECURSIVE start(id) AS (
+              SELECT chunk_id FROM node WHERE chunk_id IN ({_marks(ids)})
+              UNION SELECT dst FROM link WHERE kind = 'CONTAINS' AND src IN ({_marks(ids)})),
+            near(id, d) AS (
+              SELECT id, 0 FROM start
+              UNION SELECT src, d + 1 FROM near JOIN link ON dst = id
+                    WHERE d < ? AND kind IN ('CALLS', 'INHERITS', 'IMPORTS'))
+            SELECT n.*, min(d) AS distance FROM near JOIN node n ON n.chunk_id = id
+            WHERE n.chunk_id NOT IN (SELECT id FROM start)
+            GROUP BY n.chunk_id ORDER BY distance, n.file_path, n.start_line""",
+            [*ids, *ids, depth])
 
-        # Build edge type filter for Cypher
-        edge_filter = ""
-        if edge_types:
-            validated = [et for et in edge_types if et in ALLOWED_EDGE_TYPES]
-            if validated:
-                edge_filter = ":" + "|".join(validated)
+    def sample(self, limit: int = 80) -> List[Dict[str, Any]]:
+        """Some links between two known nodes, for drawing the graph."""
+        links = self._rows(
+            "SELECT src, dst, kind FROM link JOIN node a ON a.chunk_id = src "
+            "JOIN node b ON b.chunk_id = dst LIMIT ?", [limit])
+        ids = list({i for link in links for i in (link["src"], link["dst"])})
+        nodes = {n["chunk_id"]: n for n in self._rows(
+            f"SELECT * FROM node WHERE chunk_id IN ({_marks(ids)})", ids)}
+        return [{"a": nodes[link["src"]], "b": nodes[link["dst"]], "kind": link["kind"]} for link in links]
 
-        query = f"""
-        UNWIND $chunk_ids AS seed_id
-        MATCH (start {{chunk_id: seed_id}})
-        MATCH path = (start)-[{edge_filter}*1..{hops}]-(neighbor)
-        WHERE neighbor <> start
-          AND neighbor.chunk_id IS NOT NULL
-          AND NOT neighbor.chunk_id IN $chunk_ids
-        RETURN DISTINCT neighbor.name AS name,
-               neighbor.file_path AS file_path,
-               neighbor.chunk_id AS chunk_id,
-               neighbor.docstring AS docstring,
-               neighbor.chunk_type AS chunk_type,
-               min(length(path)) AS distance
-        ORDER BY distance ASC
-        """
-        with self.driver.session() as session:
-            result = session.run(query, chunk_ids=chunk_ids)
-            return [dict(record) for record in result]
+    def get_graph_stats(self) -> Dict[str, Any]:
+        """Node and link counts by type, and the counts saved when the repo was loaded."""
+        def count(sql):
+            return dict(self._db.execute(sql).fetchall())
+        types = count("SELECT chunk_type, count(*) FROM node GROUP BY chunk_type")
+        kinds = count("SELECT kind, count(*) FROM link GROUP BY kind")
+        nodes = {f"nodes_{t.title()}": types.get(t, 0) for t in ("function", "class", "module")}
+        nodes["nodes_ExternalModule"] = self._db.execute(
+            "SELECT count(DISTINCT dst) FROM link WHERE dst LIKE 'outside:%'").fetchone()[0]
+        links = {f"edges_{kind}": kinds.get(kind, 0) for kind in LINK_KINDS}
+        return {**nodes, **links, "total_nodes": sum(nodes.values()), "total_edges": sum(links.values()),
+                "counts": count("SELECT key, value FROM info")}
 
-    def get_graph_stats(self) -> Dict[str, int]:
-        """Return node and edge counts by type."""
-        stats = {}
-        with self.driver.session() as session:
-            # Node counts
-            for label in NODE_LABELS_FOR_STATS:
-                result = session.run(f"MATCH (n:{label}) RETURN count(n) AS cnt")
-                record = result.single()
-                stats[f"nodes_{label}"] = record["cnt"] if record else 0
-
-            # Edge counts
-            for edge_type in ALLOWED_EDGE_TYPES:
-                result = session.run(
-                    f"MATCH ()-[r:{edge_type}]->() RETURN count(r) AS cnt"
-                )
-                record = result.single()
-                stats[f"edges_{edge_type}"] = record["cnt"] if record else 0
-
-            # Totals
-            result = session.run("MATCH (n) RETURN count(n) AS cnt")
-            record = result.single()
-            stats["total_nodes"] = record["cnt"] if record else 0
-
-            result = session.run("MATCH ()-[r]->() RETURN count(r) AS cnt")
-            record = result.single()
-            stats["total_edges"] = record["cnt"] if record else 0
-
-        return stats
-
-    def close(self):
-        """Close the Neo4j driver connection."""
-        self.driver.close()
+    def close(self) -> None:
+        self._db.close()
