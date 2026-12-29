@@ -1,1 +1,1 @@
-"""Storage layer — Neo4j graph store and FAISS vector store."""
+"""Storage layer — SQLite graph store and FAISS vector store."""

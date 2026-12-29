@@ -7,7 +7,7 @@ Extracts 4 types of directed edges:
 - CONTAINS: class P contains method Q
 - INHERITS: class R extends class S
 
-These edges are stored in Neo4j to enable multi-hop graph traversal
+These edges become the links of the code graph, to enable multi-hop graph traversal
 during retrieval. This is what makes GraphCodeRAG aware of code structure
 beyond simple text similarity.
 

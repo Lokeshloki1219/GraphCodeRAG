@@ -48,34 +48,20 @@ def shared():
 '''
 
 
-class RecordingGraph:
-    calls = []
-
-    def clear(self):
-        self.calls.append("clear")
-
-    def store_chunks(self, chunks):
-        self.calls.append("chunks")
-
-    def store_edges(self, edges):
-        self.calls.append("edges")
-
-    def close(self):
-        pass
-
-
 @pytest.fixture
-def ingested(tmp_path, monkeypatch):
-    """A repo ingested through the web API's own code, with Neo4j replaced."""
+def ingested(tmp_path):
+    """A repo ingested through the web API's own code."""
     repo = tmp_path / "MyRepo"
     repo.mkdir()
     (repo / "app.py").write_text(SOURCE, encoding="utf-8")
-    RecordingGraph.calls = []
-    monkeypatch.setattr(graph_store, "GraphStore", RecordingGraph)
 
     wm = api._get_wm()
     assert api._ingest_and_create_workspace(wm, str(repo)) is None
     return wm, repo
+
+
+def _graph(wm, **options):
+    return graph_store.GraphStore(api._store(wm.get_active()).index_dir, **options)
 
 
 def _parse(source=SOURCE):
@@ -227,14 +213,38 @@ def test_ingesting_again_replaces_old_code(ingested):
     assert api._ingest_and_create_workspace(wm, str(repo)) is None
     names = {m["name"] for m in api._store(wm.get_active()).metadata.values()}
     assert names == {"only"}
-    assert RecordingGraph.calls == ["clear", "chunks", "edges"] * 2
+    with _graph(wm) as graph:
+        assert graph.find("only") and not graph.find("Runner")
 
 
 def test_an_empty_repo_does_not_erase_the_loaded_graph(ingested, tmp_path):
     (tmp_path / "empty").mkdir()
-    RecordingGraph.calls.clear()
     assert "No Python" in api._ingest_and_create_workspace(ingested[0], str(tmp_path / "empty"))
-    assert RecordingGraph.calls == []
+    with _graph(ingested[0]) as graph:
+        assert graph.find("Runner")
+
+
+def test_a_failed_ingest_leaves_no_older_graph(ingested, monkeypatch):
+    wm, repo = ingested
+
+    def broken(*_):
+        raise RuntimeError("no memory")
+    monkeypatch.setattr(faiss_store.FaissVectorStore, "add_chunks", broken)
+    assert "Unexpected error" in api._ingest_and_create_workspace(wm, str(repo))
+    with pytest.raises(graph_store.GraphNotLoaded):
+        _graph(wm)
+
+
+def test_status_and_graph_view_use_the_active_repos_graph(ingested):
+    assert api.get_stats()["graph"] is True
+    assert {"source": "Runner.run", "target": "Runner.help", "type": "CALLS"} in api.get_graph()["edges"]
+    _graph(ingested[0], create=True).clear()
+    assert api.get_stats()["graph"] is False
+    assert api.get_graph() == {"nodes": [], "edges": []}
+
+
+def test_status_without_a_repo():
+    assert api.get_stats()["graph"] is False and api.get_stats()["workspace"] is None
 
 
 def test_file_viewer_stays_inside_the_active_repo(ingested, tmp_path):
@@ -283,16 +293,16 @@ def test_settings_are_saved_applied_and_checked(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "USE_LOCAL_LLM", False)
     monkeypatch.setattr(config, "LOCAL_LLM_MODEL", "old")
     env = tmp_path / ".env"
-    env.write_text("NEO4J_USER=neo4j\n")
+    env.write_text("OTHER=1\n")
     monkeypatch.setattr(api, "ENV_PATH", env)
     local = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
 
     api.update_settings(api.SettingsUpdate(use_local_llm=True, local_llm_model="qwen2.5-coder:7b"), local)
-    assert env.read_text().split() == ["NEO4J_USER=neo4j", "USE_LOCAL_LLM=true", "LOCAL_LLM_MODEL=qwen2.5-coder:7b"]
+    assert env.read_text().split() == ["OTHER=1", "USE_LOCAL_LLM=true", "LOCAL_LLM_MODEL=qwen2.5-coder:7b"]
     assert LLMGenerator().model == "qwen2.5-coder:7b"
 
     with pytest.raises(HTTPException):
-        api.update_settings(api.SettingsUpdate(use_local_llm=True, local_llm_model="x\nNEO4J_USER=evil"), local)
+        api.update_settings(api.SettingsUpdate(use_local_llm=True, local_llm_model="x\nOTHER=evil"), local)
     assert "evil" not in env.read_text()
 
 

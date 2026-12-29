@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 def test_config():
     from graphcoderag.config import (
         PROJECT_ROOT, DATA_DIR, REPOS_DIR,
-        NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD,
         VECTOR_TOP_K, GRAPH_HOP_DEPTH, FINAL_TOP_K,
         EXCLUDED_DIRS, EXCLUDED_FILES,
     )

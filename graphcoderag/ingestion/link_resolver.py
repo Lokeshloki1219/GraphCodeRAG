@@ -7,7 +7,7 @@ from graphcoderag.storage.graph_store import Link
 
 
 def link_by_name(chunks, edges: List[DependencyEdge]) -> List[Link]:
-    """The rules the Neo4j graph used: calls inside one file, the rest by name in any file."""
+    """The rules of the first version: calls inside one file, the rest by name in any file."""
     in_file, anywhere, module = defaultdict(list), defaultdict(list), {}
     for c in chunks:
         if c.is_child:
