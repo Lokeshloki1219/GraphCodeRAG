@@ -10,14 +10,16 @@ from rich.console import Console
 from rich.table import Table
 
 console = Console()
+INDEX = "swebench_click_faiss"  # made by the evaluation, see ensure_ast_ingested
 
 
 def test_vector_retriever():
     """Test 3.1: Vector retriever returns ranked results."""
     console.print("\n[bold cyan]== Test 3.1: Vector Retriever ==[/bold cyan]")
     from graphcoderag.retrieval.vector_retriever import VectorRetriever
+    from graphcoderag.storage.faiss_store import FaissVectorStore
 
-    retriever = VectorRetriever()
+    retriever = VectorRetriever(FaissVectorStore(INDEX))
     query = "How does Click handle command line arguments?"
     results = retriever.retrieve(query, top_k=5)
 
@@ -43,9 +45,10 @@ def test_vector_retriever():
 def test_graph_retriever_by_chunk_id(vector_results):
     """Test 3.2b: Graph retriever expands from chunk_ids."""
     console.print("[bold cyan]== Test 3.2b: Graph Expansion from Vector Seeds ==[/bold cyan]")
-    from graphcoderag.retrieval.graph_retriever import GraphRetriever
+    from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 
-    retriever = GraphRetriever()
+    hybrid = HybridRetriever(collection_name=INDEX)
+    retriever = hybrid.graph_retriever
     seed_ids = [r.chunk_id for r in vector_results[:3]]
     results = retriever.expand_from_chunk_ids(seed_ids, hops=2)
 
@@ -57,7 +60,7 @@ def test_graph_retriever_by_chunk_id(vector_results):
             console.print(f"    -> {r.name} ({r.file_path}) [dist={r.distance}]")
 
     console.print(f"  [green]PASS[/green]\n")
-    retriever.close()
+    hybrid.close()
     return results
 
 
@@ -66,7 +69,7 @@ def test_hybrid_retriever():
     console.print("[bold cyan]== Test 3.3: Hybrid Retriever ==[/bold cyan]")
     from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 
-    retriever = HybridRetriever()
+    retriever = HybridRetriever(collection_name=INDEX)
 
     query = "How does Click handle command line arguments?"
     results = retriever.retrieve(query, final_top_k=15)
@@ -106,7 +109,7 @@ def test_hybrid_vs_vector_comparison():
     console.print("\n[bold cyan]== Test 3.4: Hybrid vs Vector-Only Comparison ==[/bold cyan]")
     from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 
-    retriever = HybridRetriever()
+    retriever = HybridRetriever(collection_name=INDEX)
 
     queries = [
         "How does Click handle command line arguments?",

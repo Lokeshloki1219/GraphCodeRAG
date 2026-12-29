@@ -25,7 +25,7 @@ from typing import List, Optional, Dict
 from graphcoderag.retrieval.vector_retriever import VectorRetriever, RetrievalResult
 from graphcoderag.retrieval.graph_retriever import GraphRetriever
 from graphcoderag.storage.faiss_store import FaissVectorStore
-from graphcoderag.storage.graph_store import GraphStore
+from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
 from graphcoderag.config import VECTOR_TOP_K, GRAPH_HOP_DEPTH, FINAL_TOP_K, GRAPH_SEED_COUNT, GRAPH_EDGE_FILTER
 
 import logging
@@ -51,22 +51,24 @@ class HybridRetriever:
         """
         Args:
             vector_store: Shared FaissVectorStore instance (created if None).
-            graph_store: Shared GraphStore instance (created if None).
+            graph_store: Shared GraphStore instance. If None, the graph beside the index is opened.
             collection_name: FAISS collection to open when vector_store is None.
         """
         if vector_store is None and collection_name:
             vector_store = FaissVectorStore(collection_name=collection_name)
         self.vector_retriever = VectorRetriever(vector_store)
-        try:
-            self.graph_retriever = GraphRetriever(graph_store)
-        except Exception as e:
-            logger.warning(f"Graph store unavailable ({e}), using vector-only mode")
-            self.graph_retriever = None
+        self._own_graph = None
+        if graph_store is None:
+            try:
+                graph_store = self._own_graph = GraphStore(self.vector_retriever.store.index_dir)
+            except GraphNotLoaded as e:
+                logger.warning(f"Graph store unavailable ({e}), using vector-only mode")
+        self.graph_retriever = GraphRetriever(graph_store) if graph_store else None
 
     def _expand(self, seed_ids: List[str], **options) -> list:
         """Graph neighbours of the seeds, minus any this index does not know.
 
-        Neo4j holds one project at a time, so it may be loaded with another one.
+        --skip-vector can leave an older index beside a newer graph.
         """
         known = self.vector_retriever.store.metadata
         return [g for g in self.graph_retriever.expand_from_chunk_ids(seed_ids, **options)
@@ -413,9 +415,6 @@ class HybridRetriever:
                 r.name = r.name or meta.get("name", "")
 
     def close(self):
-        """Close underlying stores."""
-        if hasattr(self, 'graph_retriever') and self.graph_retriever:
-            try:
-                self.graph_retriever.close()
-            except Exception:
-                pass
+        """Close the graph if this retriever opened it."""
+        if self._own_graph:
+            self._own_graph.close()

@@ -1,5 +1,5 @@
 """
-Graph Retriever -- Expands retrieval via multi-hop graph traversal in Neo4j.
+Graph Retriever -- Expands retrieval via multi-hop graph traversal.
 
 Responsibilities:
 - Given seed chunk_ids from vector search results,
@@ -13,7 +13,7 @@ or the class that contains it). Graph traversal fills this gap.
 
 Usage:
     from graphcoderag.retrieval.graph_retriever import GraphRetriever
-    retriever = GraphRetriever()
+    retriever = GraphRetriever(graph_store)
     results = retriever.expand_from_chunk_ids(["abc123"], hops=2)
 """
 from dataclasses import dataclass
@@ -23,11 +23,10 @@ from graphcoderag.config import GRAPH_HOP_DEPTH
 
 
 class GraphRetriever:
-    """Retrieves structurally related code via Neo4j graph traversal."""
+    """Retrieves structurally related code via graph traversal."""
 
-    def __init__(self, graph_store: Optional[GraphStore] = None):
-        self.store = graph_store or GraphStore()
-        self._owns_store = graph_store is None  # Track if we created it
+    def __init__(self, graph_store: GraphStore):
+        self.store = graph_store
 
     def expand_from_chunk_ids(
         self,
@@ -38,8 +37,7 @@ class GraphRetriever:
         """
         Expand from chunk_ids (typically from vector search results).
 
-        Uses a single batched Cypher query (UNWIND) instead of
-        one query per seed for better performance.
+        Uses a single query for all seeds.
 
         Args:
             chunk_ids: List of chunk IDs to start traversal from.
@@ -79,11 +77,6 @@ class GraphRetriever:
 
         results.sort(key=lambda r: r.proximity_score, reverse=True)
         return results
-
-    def close(self):
-        """Close the graph store if we own it."""
-        if self._owns_store:
-            self.store.close()
 
 
 @dataclass

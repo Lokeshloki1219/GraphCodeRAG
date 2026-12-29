@@ -18,6 +18,7 @@ from graphcoderag.ingestion.ast_parser import PythonASTParser
 from graphcoderag.ingestion.code_chunker import CodeChunk, CodeChunker
 from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
 from graphcoderag.ingestion.file_scanner import scan_repository
+from graphcoderag.ingestion.link_resolver import link_by_name
 from graphcoderag.retrieval import graph_retriever
 from graphcoderag.retrieval.query_analyzer import QueryAnalyzer
 from graphcoderag.storage import embedding, faiss_store, graph_store
@@ -87,10 +88,6 @@ def ingested(tmp_path, monkeypatch):
     RecordingGraph.calls = []
     monkeypatch.setattr(graph_store, "GraphStore", RecordingGraph)
 
-    def offline(*_):
-        raise ConnectionError("Neo4j is off")
-    monkeypatch.setattr(graph_retriever, "GraphStore", offline)
-
     wm = api._get_wm()
     assert api._ingest_and_create_workspace(wm, str(repo)) is None
     return wm, repo
@@ -117,13 +114,9 @@ def test_baseline_reads_the_same_files_as_the_main_pipeline(tmp_path):
     assert {c.file_path for c in BaselineRAG().scan_and_chunk(str(tmp_path))} == {"core.py"}
 
 
-def test_evaluation_stops_when_the_graph_is_offline(monkeypatch):
+def test_evaluation_stops_without_a_graph():
     from graphcoderag.evaluation import swebench_runner_v2 as runner
-
-    def offline(*_):
-        raise ConnectionError("Neo4j is off")
-    monkeypatch.setattr(graph_retriever, "GraphStore", offline)
-    with pytest.raises(RuntimeError, match="Neo4j"):
+    with pytest.raises(RuntimeError, match="No graph"):
         runner.retrieve_all_pipelines("q", "a", "b")
 
 
@@ -213,6 +206,23 @@ def test_graph_results_carry_their_code_and_foreign_ones_are_dropped():
     graph = [r for r in hybrid.retrieve("q") if r.source == "graph"]
     assert [r.chunk_id for r in graph] == [last["chunk_id"]]
     assert graph[0].source_code and graph[0].start_line
+
+
+def test_search_uses_the_graph_beside_its_index():
+    from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+    chunks, edges = _parse()
+    for name in ("with", "without"):
+        faiss_store.FaissVectorStore(name).add_chunks(chunks)
+    folder = faiss_store.FaissVectorStore("with").index_dir
+    with graph_store.GraphStore(folder, create=True) as graph:
+        graph.replace(chunks, link_by_name(chunks, edges), {})
+
+    found = HybridRetriever(collection_name="with")
+    ids = {c.display_name: c.chunk_id for c in chunks}
+    near = found.graph_retriever.expand_from_chunk_ids([ids["Runner.run"]], hops=1, edge_types=["CALLS"])
+    found.close()
+    assert {n.name for n in near} == {"Runner.help", "shared"}
+    assert HybridRetriever(collection_name="without").graph_retriever is None
 
 
 # ── Web API ──

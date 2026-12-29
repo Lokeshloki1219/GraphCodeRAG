@@ -131,18 +131,10 @@ def run_full_evaluation():
     # ── Load models ONCE ──
     P("\n[1/5] Loading retriever...", end=" ")
     t0 = time.time()
+    from graphcoderag.evaluation.swebench_runner_v2 import ensure_ast_ingested
     from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
-    retriever = HybridRetriever()
+    retriever = HybridRetriever(collection_name=ensure_ast_ingested("click"))
     P(f"OK ({time.time()-t0:.1f}s)")
-
-    # Neo4j health check — abort early if the graph is unreachable,
-    # otherwise HybridRetriever silently falls back to vector-only and
-    # hybrid == vector in the saved JSON (methodology trap).
-    if retriever.graph_retriever is None:
-        P("\n[ABORT] Neo4j is not reachable.")
-        P("        Start Neo4j (bolt://localhost:7687) before running the eval,")
-        P("        otherwise hybrid retrieval silently falls back to vector-only.")
-        sys.exit(1)
 
     P("[2/5] Loading generator...", end=" ")
     from graphcoderag.generation.generator import LLMGenerator

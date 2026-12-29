@@ -99,48 +99,22 @@ def ensure_baseline_ingested(repo_key: str) -> str:
 
 
 def ensure_ast_ingested(repo_key: str) -> str:
-    """Load the repo into Neo4j and FAISS with AST chunking (Pipeline B)."""
-    from graphcoderag.ingestion.file_scanner import scan_repository
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
-    from graphcoderag.ingestion.code_chunker import CodeChunker
-    from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
+    """Index the repo with AST chunking and store its graph (Pipeline B)."""
+    from graphcoderag.ingestion.pipeline import parse_repository
     from graphcoderag.storage.graph_store import GraphStore
 
     col = f"swebench_{repo_key}_faiss"
-    py_files = scan_repository(REPOS[repo_key]["path"])
-    P(f"  [B] {len(py_files)} Python files")
+    repo = parse_repository(REPOS[repo_key]["path"])
+    for path, error in repo.failed:
+        P(f"  [B] Skipped {path}: {error}")
+    P(f"  [B] {len(repo.files)} Python files, {len(repo.chunks)} AST chunks, {len(repo.links)} links")
+    if not repo.links:
+        raise RuntimeError(f"No links in {repo_key}; hybrid results would be vector-only")
 
-    parser = PythonASTParser()
-    chunker = CodeChunker()
-    dep_extractor = DependencyExtractor()
-    all_chunks, all_edges = [], []
-
-    for fi in py_files:
-        try:
-            tree, src = parser.parse_file(fi.abs_path)
-            ast_nodes = parser.extract_functions_and_classes(tree, src)
-            all_chunks.extend(chunker.chunk_file(fi.rel_path, ast_nodes, src))
-            all_edges.extend(dep_extractor.extract_from_file(tree, src, fi.rel_path))
-        except Exception as e:
-            P(f"  [B] Skipped {fi.rel_path}: {e}")
-
-    P(f"  [B] {len(all_chunks)} AST chunks, {len(all_edges)} edges")
-
-    # The graph holds one repo at a time, so it is reloaded for every repo. Any
-    # Neo4j error stops the run: without a graph, "hybrid" is just vector search.
-    gs = GraphStore()
-    try:
-        gs.clear()
-        gs.store_chunks(all_chunks)
-        gs.store_edges(all_edges)
-        stats = gs.get_graph_stats()
-    finally:
-        gs.close()
-    P(f"  [B] Neo4j: {stats['total_nodes']} nodes, {stats['total_edges']} edges")
-    if not stats["total_edges"]:
-        raise RuntimeError(f"Neo4j has no edges for {repo_key}; hybrid results would be vector-only")
-
-    _sync_store(col, all_chunks)
+    with GraphStore(_store(col).index_dir, create=True) as graph:
+        graph.clear()
+        _sync_store(col, repo.chunks)
+        graph.replace(repo.chunks, repo.links, repo.counts)
     return col
 
 
@@ -151,7 +125,7 @@ def retrieve_all_pipelines(query: str, baseline_col: str, ast_col: str, top_k: i
 
     retriever = HybridRetriever(collection_name=ast_col)
     if retriever.graph_retriever is None:
-        raise RuntimeError("Neo4j is not reachable; hybrid results would be vector-only")
+        raise RuntimeError(f"No graph for {ast_col}; hybrid results would be vector-only")
     try:
         found = {
             "A": VectorRetriever(_store(baseline_col)).retrieve(query, top_k=top_k),
