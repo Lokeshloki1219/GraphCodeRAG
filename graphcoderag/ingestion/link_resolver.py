@@ -294,14 +294,23 @@ def resolve_links(
 
         else:
             source = repo.source_at(file, r.line)
-            if source is None or (source.chunk_id, r.name) in counted:
+            if source is None or (source.chunk_id, r.kind, r.name) in counted:
                 continue
-            counted.add((source.chunk_id, r.name))
+            counted.add((source.chunk_id, r.kind, r.name))
+            if r.kind == "use":
+                target, name = repo.follow(file, r.name, r.line), r.name
+                while target is None and name.rpartition(".")[0] not in ("", "self", "cls"):
+                    name = name.rpartition(".")[0]  # Color.RED uses Color
+                    target = repo.follow(file, name, r.line)
+                if isinstance(target, CodeChunk):
+                    add(source, target.chunk_id, "REFERENCES", r.line)
+                continue
             plain = re.fullmatch(r"super\(\)\.\w+|\w+(\.\w+)*", r.name)
             target = repo.follow(file, r.name, r.line) if plain else None
             if isinstance(target, CodeChunk):
                 counts["linked"] += 1
-                add(source, target.chunk_id, "CALLS", r.line)
+                kind = "INSTANTIATES" if _is_class(target) else "CALLS"
+                add(source, target.chunk_id, "DECORATES" if r.kind == "decorate" else kind, r.line)
                 constructor = repo.member(target, "__init__") if _is_class(target) else None
                 if constructor:
                     add(source, constructor.chunk_id, "CALLS", r.line)

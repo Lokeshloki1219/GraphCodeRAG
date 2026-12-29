@@ -136,7 +136,7 @@ def test_scanner_ignores_folder_names_above_the_repo(tmp_path):
 def test_links_join_functions_methods_and_classes():
     chunks, links = _parse()
     names = {c.chunk_id: c.display_name for c in chunks}
-    calls = {(names[a], names[b]) for a, b, kind, _ in links if kind == "CALLS"}
+    calls = {(names[a], names[b]) for a, b, kind, _ in links if kind in ("CALLS", "INSTANTIATES")}
     contains = {(names[a], names[b]) for a, b, kind, _ in links if kind == "CONTAINS"}
     assert calls == {("Runner.run", "Runner.help"), ("Runner.run", "shared"), ("Fast.go", "Fast.stop"),
                      ("shared", "Runner")}

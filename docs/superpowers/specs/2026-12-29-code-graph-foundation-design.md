@@ -172,6 +172,11 @@ Other Python-only places to update in step 6:
 New file `graphcoderag/ingestion/link_resolver.py`. It takes all chunks and raw
 references and returns links between chunk ids.
 
+**Changed later on 2026-12-29:** there are seven kinds. INSTANTIATES (`Foo()`) and DECORATES
+(`@foo`) are no longer part of CALLS, and REFERENCES is new: a name used without a call, such as a
+type hint or a callback. Creating an object also makes a CALLS link to its constructor. Callers and
+impact use all of them; search does not use REFERENCES. The text below is the first design.
+
 The four link kinds stay: CALLS, IMPORTS, CONTAINS, INHERITS. Java and TypeScript
 `implements` counts as INHERITS. Creating an object (`Foo()`, `new Foo()`) is a CALLS link
 to the class.

@@ -71,6 +71,16 @@ def test_callers_and_impact(small):
     assert names(small.impact(["A"], depth=1)) == {"go"}
 
 
+def test_every_kind_of_use_counts_for_callers_and_impact(tmp_path):
+    kinds = ("CALLS", "INSTANTIATES", "DECORATES", "REFERENCES")
+    _load(tmp_path, [_node("A", "class"), *(_node(k) for k in kinds)],
+          [(k, "A", k, line) for line, k in enumerate(kinds, 1)] + [("CALLS", "A", "REFERENCES", 9)])
+    with GraphStore(tmp_path) as store:
+        assert {(r["name"], r["kind"], r["line"]) for r in store.callers(["A"])} == {
+            (k, k, line) for line, k in enumerate(kinds, 1)} | {("CALLS", "REFERENCES", 9)}
+        assert names(store.impact(["A"])) == set(kinds)
+
+
 def test_find_accepts_a_full_or_a_last_name(small):
     assert names(small.find("A.save")) == names(small.find("save")) == {"A.save"}
     assert names(small.find("save", file="m.py")) == {"A.save"}
@@ -96,6 +106,7 @@ def test_stats_keep_their_names(small):
     assert small.get_graph_stats() == {
         "nodes_Function": 4, "nodes_Class": 1, "nodes_Module": 2, "nodes_ExternalModule": 1,
         "edges_CALLS": 2, "edges_IMPORTS": 2, "edges_CONTAINS": 1, "edges_INHERITS": 0,
+        "edges_INSTANTIATES": 0, "edges_DECORATES": 0, "edges_REFERENCES": 0,
         "total_nodes": 8, "total_edges": 5, "counts": COUNTS}
 
 

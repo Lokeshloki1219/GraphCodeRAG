@@ -4,21 +4,35 @@ Checked on 2026-12-29 with the Click and pytest copies in `data/repos/`.
 
 | | Click | pytest |
 |---|---|---|
-| Call links | 660 | 2,383 |
+| Calls | 497 | 1,889 |
+| Instantiates, decorates | 80, 83 | 450, 44 |
+| References | 441 | 2,130 |
 | Imports, inheritance, contains | 388, 56, 375 | 1,782, 170, 1,908 |
-| Calls outside the repo | 691 | 2,922 |
+| Calls outside the repo | 691 | 2,923 |
 | Calls not resolved | 640 | 4,065 |
-| Load without embedding | 0.49 s | 2.21 s |
-| Neighbour lookup, median of 100 | 2.0 ms | 1.6 ms |
+| Load without embedding | 0.51 s | 2.03 s |
+| Neighbour lookup, median of 100 | 1.1 ms | 0.9 ms |
 | File recall at 10, before and after | 0.789, 0.789 | 0.600, 0.600 |
 
 Exact links did not change file recall on any of the 30 questions. What they add is following
 calls across files, and answers to "who calls this?".
 
+## Seven kinds of link
+
+Creating an object and decorating used to be stored as calls and now have their own kinds.
+References are new: names used without a call, such as type hints, `isinstance` checks and callbacks.
+
+- I read a random sample of 80: 60 references, 10 decorators and 10 created objects. All 80 were
+  right. Again there was one reader.
+- For 424 of the 441 references in Click and 1,980 of the 2,130 in pytest, no other link joined the two.
+- For `Context` in Click, `--callers` went from 0 places to 118, and `--impact` from 28 places
+  within 3 steps to 228.
+- Search does not follow references. The links it follows are the same as before.
+
 ## Changes after the review
 
-An independent review found gaps in the rules after the two samples below were read. The table
-above shows the numbers after the fixes. Compared with the links that were sampled:
+An independent review found gaps in the rules after the two samples below were read. This was
+before the seven kinds, so "call" here includes creating and decorating. Compared with the links that were sampled:
 
 - 367 links are new: 324 from creating an object to its constructor, 43 mostly from decorators
   without brackets (`@fixture`). I read 24 of the constructor links and about 30 of the others: all right.
@@ -50,12 +64,16 @@ None breaks the rules. What they are:
 
 ## Known limits
 
+- A reference through a variable is not found: `x = Context`, then `x`.
+- Quoted type hints are read, except next to `Literal`.
 - A local variable or parameter that reuses the name of a function in the file links to that function.
 - With several base classes, the first one is searched to its end before the next. Python can choose differently when both share a base class.
 - A call links to the method of the declared class, not to subclasses that override it.
 - Calls through variables without a declared type are not linked.
 
 ## The 150 links
+
+Read before the seven kinds: some marked CALLS are now INSTANTIATES or DECORATES.
 
 | # | Repo | Kind | From | To |
 |---|---|---|---|---|

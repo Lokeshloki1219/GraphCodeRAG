@@ -39,6 +39,7 @@ def test_loading_shows_what_was_linked(tmp_path, capsys):
     run_ingestion.run_ingestion(_repo(tmp_path / "app", source))
     shown = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
     assert "Links 1 calls 1 imports 1 inheritance 1 contains" in shown
+    assert "0 instantiates 0 decorates 0 references" in shown
     assert "Calls 1 linked 1 outside the repo 1 not resolved" in shown
     assert f"--repo {cli_collection(tmp_path / 'app')}" in " ".join(shown)
 
@@ -145,26 +146,37 @@ def loaded(tmp_path, capsys):
     return ask
 
 
-NOTE = ["1 calls in this repository could not be resolved, so this list may be incomplete.",
-        "Uses that are not calls, such as type hints or a function passed as a value, are not listed."]
+NOTE = ["1 calls in this repository could not be resolved, so this list may be incomplete."]
 
 
 def test_callers_name_the_function_file_and_line(loaded):
     code, shown = loaded(run_query.show_callers, "echo")
     assert code == 0
     assert shown[:3] == ["echo tools.py:1", "called by", "start pkg/app.py:5"]
-    assert shown[-2:] == NOTE
+    assert shown[-1:] == NOTE
     assert not any("main" in line for line in shown)
 
 
 def test_callers_of_nothing(loaded):
     code, shown = loaded(run_query.show_callers, "main")
-    assert code == 0 and "No callers found." in shown and shown[-2:] == NOTE
+    assert code == 0 and "No callers found." in shown and shown[-1:] == NOTE
 
 
 def test_callers_of_a_class_point_to_impact(loaded):
     _, shown = loaded(run_query.show_callers, "Box")
     assert "Callers of its methods are not included. Use --impact." in shown
+
+
+def test_callers_say_how_it_is_used(tmp_path, capsys):
+    run_ingestion.run_ingestion(_repo(tmp_path / "app", (
+        "class Box:\n    pass\n\ndef make() -> Box:\n    return Box()\n\ndef show(box: Box):\n    pass\n\n"
+        "@Box\ndef odd():\n    pass\n")))
+    capsys.readouterr()
+    assert run_query.show_callers("Box") == 0
+    shown = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    # make() also names Box as its return type: listed once, under the closest use
+    assert shown[:7] == ["Box app.py:1", "created by", "make app.py:5", "used as a decorator by", "odd app.py:10",
+                         "referenced by", "show app.py:7"]
 
 
 def test_impact_follows_callers_of_callers(loaded):

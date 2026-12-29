@@ -48,7 +48,8 @@ GRAPH_SEED_COUNT = 5          # Top-N vector results used as graph seeds
 # === Graph Traversal Edge Filter ===
 # Only follow these edge types during graph expansion
 # Excluding CONTAINS reduces same-class noise and surfaces cross-file dependencies
-GRAPH_EDGE_FILTER = ["CALLS", "IMPORTS", "INHERITS"]
+# REFERENCES answer "who uses this?", but were not tried in search
+GRAPH_EDGE_FILTER = ["CALLS", "INSTANTIATES", "DECORATES", "IMPORTS", "INHERITS"]
 
 # === File Scanner Configuration ===
 EXCLUDED_DIRS = {

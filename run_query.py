@@ -210,14 +210,25 @@ def _display_context(results: list):
     console.print()
 
 
+USE_TITLES = {"CALLS": "called by", "INSTANTIATES": "created by", "DECORATES": "used as a decorator by",
+              "REFERENCES": "referenced by"}
+
+
 def show_callers(target: str, repo: str = "") -> int:
-    """Print what calls a function or class. Returns the exit code."""
+    """Print what uses a function or class, and how. Returns the exit code."""
     def answer(graph, definition):
         found = graph.callers([d["chunk_id"] for d in definition])
         width = max((len(c["name"]) for c in found), default=0)
-        print("  called by" if found else "  No callers found.")
-        for c in found:
-            print(f"    {c['name']:<{width}}   {_place(c)}:{c['line']}")
+        if not found:
+            print("  No callers found.")
+        listed = set()  # each place once, under its closest use
+        for kind, title in USE_TITLES.items():
+            places = [c for c in found if c["kind"] == kind and c["chunk_id"] not in listed]
+            listed.update(c["chunk_id"] for c in places)
+            if places:
+                print(f"  {title}")
+            for c in places:
+                print(f"    {c['name']:<{width}}   {_place(c)}:{c['line']}")
         if definition[-1]["chunk_type"] == "class":
             print("  Callers of its methods are not included. Use --impact.")
     return _ask_graph(target, repo, answer)
@@ -274,7 +285,6 @@ def _ask_graph(target: str, repo: str, answer) -> int:
         print(e)
         return 1
     print(f"\n{unresolved:,} calls in this repository could not be resolved, so this list may be incomplete.")
-    print("Uses that are not calls, such as type hints or a function passed as a value, are not listed.")
     return 0
 
 
@@ -288,7 +298,7 @@ if __name__ == "__main__":
                         help="Prompt template type")
     parser.add_argument("--top-k", type=int, default=15, help="Number of context chunks")
     parser.add_argument("--repo", default="", help="Folder name of the loaded repository")
-    parser.add_argument("--callers", metavar="NAME", help="Show what calls a function or class")
+    parser.add_argument("--callers", metavar="NAME", help="Show what uses a function or class")
     parser.add_argument("--impact", metavar="NAME", help="Show how much a change to it can affect")
     args = parser.parse_args()
 

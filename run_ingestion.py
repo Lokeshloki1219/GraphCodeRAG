@@ -108,6 +108,8 @@ def run_ingestion(
         counts = stats["counts"]
         console.print(f"\nLinks  {stats['edges_CALLS']:>7,} calls   {stats['edges_IMPORTS']:,} imports   "
                       f"{stats['edges_INHERITS']:,} inheritance   {stats['edges_CONTAINS']:,} contains")
+        console.print(f"       {stats['edges_INSTANTIATES']:>7,} instantiates   {stats['edges_DECORATES']:,} decorates   "
+                      f"{stats['edges_REFERENCES']:,} references")
         console.print(f"Calls  {counts['linked']:>7,} linked   {counts['outside']:,} outside the repo   "
                       f"{counts['unresolved']:,} not resolved")
 

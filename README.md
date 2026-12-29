@@ -22,14 +22,18 @@ Standard RAG only finds **semantically similar** code via vector cosine similari
 | `CALLS`      | Function call chains          |
 | `CONTAINS`   | Class → method relationships  |
 | `INHERITS`   | Class hierarchies             |
+| `INSTANTIATES` | Where objects of a class are created |
+| `DECORATES`  | Functions and classes under a decorator |
+| `REFERENCES` | Names used without a call: type hints, `isinstance`, callbacks |
 
 Links are followed exactly, across files: through imports, re-exports, `self`, `super()` and base classes. A link is stored only when the code shows where it leads.
 
-**What the graph is good for:** answering "who calls this?" and "what does a change affect?".
+**What the graph is good for:** answering "who uses this, and how?" and "what does a change affect?".
 
 - In a random sample of 150 links between files in Click and pytest, all 150 were right. See [how this was checked](evaluation_results/link_accuracy_python.md).
 - It does **not** make search find more files so far. On our 30 questions about Click and pytest, exact links left file recall unchanged. See [Evaluation Results](#evaluation-results).
-- Calls on variables are not linked, because their type is not read yet. Uses that are not calls, such as type hints, are not listed. Every answer says so, and how many calls could not be resolved.
+- Calls on variables are not linked, because their type is not read yet. Every answer says how many calls could not be resolved.
+- Search follows every kind except `CONTAINS` and `REFERENCES`. References were not tried in search.
 
 ---
 
@@ -93,7 +97,7 @@ python run_query.py --interactive
 python run_query.py --query "..." --repo click      # needed when several repositories are loaded
 
 # Ask the code graph (no LLM and no embedding model needed)
-python run_query.py --callers echo                  # who calls it?
+python run_query.py --callers echo                  # who calls, creates, decorates with or refers to it?
 python run_query.py --impact Context.invoke         # how much can a change to it affect?
 python run_query.py --callers utils.py:echo         # when several files define the name
 

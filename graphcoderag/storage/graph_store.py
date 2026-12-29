@@ -17,9 +17,10 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 Link = Tuple[str, str, str, int]  # source id, target id, kind, line
-LINK_KINDS = ("CALLS", "IMPORTS", "CONTAINS", "INHERITS")
+USES = ("CALLS", "INSTANTIATES", "DECORATES", "REFERENCES")  # the closest use first
+LINK_KINDS = (*USES, "IMPORTS", "CONTAINS", "INHERITS")
 
-FORMAT = 1  # 0 is a new or cleared graph
+FORMAT = 2  # 0 is a new or cleared graph; 1 had no INSTANTIATES, DECORATES and REFERENCES
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS node (
          chunk_id TEXT PRIMARY KEY, name TEXT, file_path TEXT, chunk_type TEXT,
@@ -169,17 +170,18 @@ class GraphStore:
         return []
 
     def callers(self, ids: List[str]) -> List[Dict[str, Any]]:
-        """What calls these directly, with the line of the first call."""
+        """What uses these directly: one row per kind of use, with the line of the first."""
         return self._rows(f"""
-            SELECT n.*, min(l.line) AS line FROM link l JOIN node n ON n.chunk_id = l.src
-            WHERE l.kind = 'CALLS' AND l.dst IN ({_marks(ids)})
-            GROUP BY n.chunk_id ORDER BY n.file_path, line""", list(ids))
+            SELECT n.*, l.kind AS kind, min(l.line) AS line FROM link l JOIN node n ON n.chunk_id = l.src
+            WHERE l.kind IN ({_marks(USES)}) AND l.dst IN ({_marks(ids)})
+            GROUP BY n.chunk_id, l.kind ORDER BY n.file_path, line""", [*USES, *ids])
 
     def impact(self, ids: List[str], depth: int = 3) -> List[Dict[str, Any]]:
-        """Everything that reaches these through calls, base classes or imports.
+        """Everything that reaches these through any use, base classes or imports.
 
         A class starts together with its methods, or callers of its methods would be missed.
         """
+        kinds = (*USES, "INHERITS", "IMPORTS")
         return self._rows(f"""
             WITH RECURSIVE start(id) AS (
               SELECT chunk_id FROM node WHERE chunk_id IN ({_marks(ids)})
@@ -187,11 +189,11 @@ class GraphStore:
             near(id, d) AS (
               SELECT id, 0 FROM start
               UNION SELECT src, d + 1 FROM near JOIN link ON dst = id
-                    WHERE d < ? AND kind IN ('CALLS', 'INHERITS', 'IMPORTS'))
+                    WHERE d < ? AND kind IN ({_marks(kinds)}))
             SELECT n.*, min(d) AS distance FROM near JOIN node n ON n.chunk_id = id
             WHERE n.chunk_id NOT IN (SELECT id FROM start)
             GROUP BY n.chunk_id ORDER BY distance, n.file_path, n.start_line""",
-            [*ids, *ids, depth])
+            [*ids, *ids, depth, *kinds])
 
     def sample(self, limit: int = 80) -> List[Dict[str, Any]]:
         """Some links between two known nodes, for drawing the graph."""
