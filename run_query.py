@@ -11,6 +11,7 @@ Usage:
     python run_query.py --query "How does Click handle command line arguments?"
     python run_query.py --interactive
     python run_query.py --query "..." --vector-only  (baseline comparison)
+    python run_query.py --query "..." --repo click   (when several repos are loaded)
 """
 import argparse
 import sys
@@ -24,6 +25,7 @@ console = Console()
 
 def run_query(
     query: str,
+    collection: str,
     vector_only: bool = False,
     show_context: bool = False,
     template: str = "qa",
@@ -34,6 +36,7 @@ def run_query(
 
     Args:
         query: Natural language question.
+        collection: Index folder of the repo, from pick_cli_repo.
         vector_only: If True, use vector-only retrieval (baseline).
         show_context: If True, display the retrieved context chunks.
         template: Prompt template type: "qa", "explain", or "debug".
@@ -47,7 +50,7 @@ def run_query(
     console.print("[bold]Step 1:[/bold] Retrieving relevant code...")
     from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 
-    retriever = HybridRetriever()
+    retriever = HybridRetriever(collection_name=collection)
 
     if vector_only:
         results = retriever.retrieve_vector_only(query, top_k=top_k)
@@ -113,7 +116,7 @@ def run_query(
     retriever.close()
 
 
-def run_interactive():
+def run_interactive(collection: str):
     """Run an interactive REPL for asking questions."""
     console.print(Panel(
         "[bold]GraphCodeRAG Interactive Mode[/bold]\n\n"
@@ -169,6 +172,7 @@ def run_interactive():
         # Run the query
         run_query(
             query=query,
+            collection=collection,
             vector_only=vector_only,
             show_context=show_context,
             template=template,
@@ -211,13 +215,22 @@ if __name__ == "__main__":
     parser.add_argument("--template", "-t", choices=["qa", "explain", "debug"], default="qa",
                         help="Prompt template type")
     parser.add_argument("--top-k", type=int, default=15, help="Number of context chunks")
+    parser.add_argument("--repo", default="", help="Folder name of the loaded repository")
     args = parser.parse_args()
 
+    from graphcoderag.storage.faiss_store import pick_cli_repo
+    try:
+        collection = pick_cli_repo(args.repo)
+    except ValueError as e:
+        console.print(str(e), style="red", markup=False)
+        sys.exit(1)
+
     if args.interactive:
-        run_interactive()
+        run_interactive(collection)
     elif args.query:
         run_query(
             query=args.query,
+            collection=collection,
             vector_only=args.vector_only,
             show_context=args.show_context,
             template=args.template,

@@ -12,8 +12,10 @@ Usage:
     store.add_chunks(chunks)
     results = store.search("how does routing work?", top_k=10)
 """
+import hashlib
 import os
 import json
+import re
 import numpy as np
 import faiss
 from typing import List, Dict, Any, Optional, Set
@@ -25,6 +27,37 @@ from graphcoderag.storage.embedding import embed_texts, embed_query
 
 import logging
 logger = logging.getLogger(__name__)
+
+
+def _plain(name: str) -> str:
+    """FAISS cannot open paths with non-English letters."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def cli_collection(repo_path: str) -> str:
+    """Index folder of a repo loaded from the command line. The hash separates equal folder names."""
+    path = Path(repo_path).resolve()
+    return f"cli_{_plain(path.name)}_{hashlib.sha256(str(path).encode()).hexdigest()[:8]}"
+
+
+def cli_repos() -> List[str]:
+    """Index folders of the repos loaded from the command line."""
+    return sorted(p.name for p in Path(FAISS_INDEX_DIR).glob("cli_*")
+                  if (p / "index.faiss").exists() or (p / "graph.sqlite").exists())
+
+
+def pick_cli_repo(name: str = "") -> str:
+    """The loaded repo with this folder name, or the only one. ValueError tells the user what to do."""
+    repos = cli_repos()
+    if not repos:
+        raise ValueError("No repository is loaded. Run run_ingestion.py first.")
+    # cli_<name>_<8 characters>
+    matches = [r for r in repos if not name or r == name or r[4:-9] == _plain(name)]
+    if len(matches) == 1:
+        return matches[0]
+    problem = "Several repositories match." if matches else f'No loaded repository is called "{name}".'
+    listed = "\n".join(f"  {r}" for r in matches or repos)
+    raise ValueError(f"{problem} Choose one with --repo:\n{listed}")
 
 
 class FaissVectorStore:

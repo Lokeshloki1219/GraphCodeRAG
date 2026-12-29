@@ -3,7 +3,6 @@ Regression tests. Fast and offline: a stand-in embedder replaces the model downl
 
     python -m pytest tests/test_regressions.py
 """
-import hashlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from graphcoderag.app import api, workspace_manager
+from graphcoderag.app import api
 from graphcoderag.evaluation.metrics import compute_ndcg_at_k
 from graphcoderag.ingestion.ast_parser import PythonASTParser
 from graphcoderag.ingestion.code_chunker import CodeChunk, CodeChunker
@@ -21,7 +20,10 @@ from graphcoderag.ingestion.file_scanner import scan_repository
 from graphcoderag.ingestion.link_resolver import link_by_name
 from graphcoderag.retrieval import graph_retriever
 from graphcoderag.retrieval.query_analyzer import QueryAnalyzer
-from graphcoderag.storage import embedding, faiss_store, graph_store
+from graphcoderag.storage import faiss_store, graph_store
+from tests.conftest import fake_embed
+
+pytestmark = pytest.mark.usefixtures("sandbox")
 
 SOURCE = '''import os
 
@@ -44,23 +46,6 @@ class Fast(Runner):
 def shared():
     return Runner()
 '''
-
-
-def _fake_embed(texts, **_):
-    rows = [np.random.default_rng(int(hashlib.md5(t.encode()).hexdigest()[:8], 16)).normal(size=768)
-            for t in texts]
-    return np.array([r / np.linalg.norm(r) for r in rows], dtype=np.float32)
-
-
-@pytest.fixture(autouse=True)
-def sandbox(tmp_path, monkeypatch):
-    """Keep every test away from the user's indexes, workspaces and clones."""
-    for module in (embedding, faiss_store):
-        monkeypatch.setattr(module, "embed_texts", _fake_embed)
-        monkeypatch.setattr(module, "embed_query", lambda q: _fake_embed([q]))
-    monkeypatch.setattr(faiss_store, "FAISS_INDEX_DIR", str(tmp_path / "faiss"))
-    monkeypatch.setattr(workspace_manager, "WORKSPACES_DIR", tmp_path / "workspaces")
-    monkeypatch.setattr(api, "_wm", None)
 
 
 class RecordingGraph:
@@ -146,7 +131,7 @@ def test_a_name_shared_by_several_entities_matches_all_of_them():
 def test_equal_scores_are_ordered_the_same_way_every_time():
     store = faiss_store.FaissVectorStore("ties")
     store.chunk_ids = [f"c{i}" for i in range(20)]
-    store.index.add(np.repeat(_fake_embed(["same"]), 20, axis=0))
+    store.index.add(np.repeat(fake_embed(["same"]), 20, axis=0))
     store.metadata = {cid: {} for cid in store.chunk_ids}
     store._rebuild_cache()
     ids = [r["chunk_id"] for r in store.search_filtered("q", 5, set(store.chunk_ids[:10]))]
@@ -199,7 +184,7 @@ def test_graph_results_carry_their_code_and_foreign_ones_are_dropped():
     def neighbour(chunk_id):
         return graph_retriever.GraphRetrievalResult(chunk_id, "n", "app.py", "function", "", 1, 1.0)
     # Same embedding as the query, so the relevance cut-off keeps it.
-    store.get_embedding_by_id = lambda cid: _fake_embed(["q"])[0]
+    store.get_embedding_by_id = lambda cid: fake_embed(["q"])[0]
     hybrid.graph_retriever.expand_from_chunk_ids = lambda *a, **k: [
         neighbour(last["chunk_id"]), neighbour("from-another-repo")]
 
