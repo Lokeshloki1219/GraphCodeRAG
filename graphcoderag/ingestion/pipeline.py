@@ -2,10 +2,11 @@
 from dataclasses import dataclass, field
 from typing import Dict, List, Tuple
 
-from graphcoderag.ingestion.ast_parser import PythonASTParser
+from graphcoderag.ingestion.ast_parser import CodeParser
 from graphcoderag.ingestion.code_chunker import CodeChunk, CodeChunker
 from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
 from graphcoderag.ingestion.file_scanner import FileInfo, scan_repository
+from graphcoderag.ingestion.languages import language_of
 from graphcoderag.ingestion.link_resolver import link_by_name
 from graphcoderag.storage.graph_store import Link
 
@@ -22,13 +23,14 @@ class ParsedRepo:
 def parse_repository(repo_path: str) -> ParsedRepo:
     """Parse every file, then link across all of them. A failing file is skipped and listed."""
     repo = ParsedRepo(scan_repository(repo_path))
-    parser, chunker, extractor = PythonASTParser(), CodeChunker(), DependencyExtractor()
+    parser, chunker, extractor = CodeParser(), CodeChunker(), DependencyExtractor()
     edges = []
     for file in repo.files:
         try:
-            tree, source = parser.parse_file(file.abs_path)
-            chunks = chunker.chunk_file(
-                file.rel_path, parser.extract_functions_and_classes(tree, source), source)
+            language = language_of(file.rel_path).name
+            tree, source = parser.parse_file(file.abs_path, language)
+            nodes = parser.extract_functions_and_classes(tree, source, language)
+            chunks = chunker.chunk_file(file.rel_path, nodes, source, language)
             found = extractor.extract_from_file(tree, source, file.rel_path)
         except Exception as e:
             repo.failed.append((file.rel_path, str(e)))

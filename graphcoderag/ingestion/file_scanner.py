@@ -1,10 +1,10 @@
 """
-File Scanner — Recursively finds all Python (.py) files in a repository.
+File Scanner — Recursively finds all code files in a repository.
 
 Responsibilities:
-- Walk directory tree
+- Walk directory tree and keep the files of a supported language (see languages.py)
 - Filter out excluded dirs (__pycache__, .git, venv, etc.)
-- Filter out excluded files (setup.py, conftest.py, __init__.py)
+- Filter out excluded files (setup.py, conftest.py)
 - Optionally include/exclude test files
 - Return list of FileInfo objects with path and size metadata
 
@@ -14,15 +14,17 @@ Usage:
     # Returns: [FileInfo(abs_path=..., rel_path=..., size_bytes=...), ...]
 """
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import List
 from urllib.parse import quote
 from graphcoderag.config import EXCLUDED_DIRS, EXCLUDED_FILES, INCLUDE_TEST_FILES, REPOS_DIR
+from graphcoderag.ingestion.languages import language_of
 
 
 @dataclass
 class FileInfo:
-    """Metadata about a discovered Python file."""
+    """Metadata about a discovered code file."""
     abs_path: str          # Absolute path to the file
     rel_path: str          # Path relative to the repo root
     size_bytes: int        # File size in bytes
@@ -36,13 +38,13 @@ def clone_dir(repo_url: str, branch: str = "") -> Path:
 
 def scan_repository(repo_path: str) -> List[FileInfo]:
     """
-    Recursively scan a repository for Python files.
+    Recursively scan a repository for code files.
 
     Args:
         repo_path: Absolute path to the repository root directory.
 
     Returns:
-        List of FileInfo objects for each discovered Python file.
+        List of FileInfo objects for each discovered code file.
 
     Raises:
         FileNotFoundError: If repo_path does not exist.
@@ -56,26 +58,28 @@ def scan_repository(repo_path: str) -> List[FileInfo]:
 
     files: List[FileInfo] = []
 
-    for py_file in repo.rglob("*.py"):
+    for path in repo.rglob("*"):
+        language = language_of(path.name)
+        if not language or not path.is_file():
+            continue
+
         # Skip excluded directories (inside the repo only, not in the path above it)
         if any(part in EXCLUDED_DIRS or part.endswith(".egg-info")
-               for part in py_file.relative_to(repo).parts):
+               for part in path.relative_to(repo).parts):
             continue
 
         # Skip excluded files
-        if py_file.name in EXCLUDED_FILES:
+        if path.name in EXCLUDED_FILES:
             continue
 
         # Optionally skip test files
-        if not INCLUDE_TEST_FILES and (
-            py_file.name.startswith("test_") or py_file.name.endswith("_test.py")
-        ):
+        if not INCLUDE_TEST_FILES and any(fnmatchcase(path.name, p) for p in language.test_files):
             continue
 
         files.append(FileInfo(
-            abs_path=str(py_file.resolve()),
-            rel_path=str(py_file.relative_to(repo)),
-            size_bytes=py_file.stat().st_size,
+            abs_path=str(path.resolve()),
+            rel_path=str(path.relative_to(repo)),
+            size_bytes=path.stat().st_size,
         ))
 
     # Sort by relative path for deterministic ordering

@@ -263,6 +263,7 @@ class FaissVectorStore:
                     "chunk_id": c.chunk_id,
                     "file_path": c.file_path,
                     "chunk_type": c.chunk_type,
+                    "language": c.language,
                     "name": c.display_name,
                     "start_line": c.start_line,
                     "end_line": c.end_line,

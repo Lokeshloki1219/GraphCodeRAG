@@ -13,7 +13,7 @@ import pytest
 
 from graphcoderag.app import api
 from graphcoderag.evaluation.metrics import compute_ndcg_at_k
-from graphcoderag.ingestion.ast_parser import PythonASTParser
+from graphcoderag.ingestion.ast_parser import CodeParser
 from graphcoderag.ingestion.code_chunker import CodeChunk, CodeChunker
 from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
 from graphcoderag.ingestion.file_scanner import scan_repository
@@ -65,7 +65,7 @@ def _graph(wm, **options):
 
 
 def _parse(source=SOURCE):
-    parser = PythonASTParser()
+    parser = CodeParser()
     tree = parser.parse_source(source)
     chunks = CodeChunker().chunk_file("app.py", parser.extract_functions_and_classes(tree, source), source)
     return chunks, DependencyExtractor().extract_from_file(tree, source, "app.py")

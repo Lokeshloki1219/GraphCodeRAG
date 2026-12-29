@@ -1,5 +1,8 @@
 """Tests for parsing a repository and linking its code. Fast and offline."""
+from dataclasses import replace
+
 from graphcoderag.ingestion.code_chunker import CodeChunker
+from graphcoderag.ingestion.languages import LANGUAGES
 from graphcoderag.ingestion.pipeline import parse_repository
 
 
@@ -15,6 +18,22 @@ def _named(repo):
     """Links as ("file:name", kind, "file:name" or the outside target)."""
     names = {c.chunk_id: f"{c.file_path}:{c.display_name}".replace("\\", "/") for c in repo.chunks}
     return {(names[src], kind, names.get(dst, dst)) for src, dst, kind, _ in repo.links}
+
+
+def test_scanner_uses_the_language_table(tmp_path):
+    repo = _repo(tmp_path, {name: "x = 1\n" for name in ("a.py", "a.js", "test_a.py", "a_test.py")})
+    assert [f.rel_path for f in repo.files] == ["a.py"]
+
+
+def test_chunks_know_their_language(tmp_path, monkeypatch):
+    monkeypatch.setitem(LANGUAGES, "other", replace(
+        LANGUAGES["python"], name="other", extensions=(".other",), test_files=()))
+    source = "x = 1\ndef f():\n" + "    pass\n" * 300
+    repo = _repo(tmp_path, {"a.py": source, "b.other": source})
+    assert {(c.file_path, c.language, c.is_child) for c in repo.chunks} == {
+        (path, name, part) for path, name in (("a.py", "python"), ("b.other", "other"))
+        for part in (True, False)}
+    assert all("other" not in c.to_embedding_text().replace("b.other", "") for c in repo.chunks)
 
 
 def test_links_by_name(tmp_path):

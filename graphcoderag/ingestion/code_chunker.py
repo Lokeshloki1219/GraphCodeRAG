@@ -42,6 +42,7 @@ class CodeChunk:
     import_names: List[str] = field(default_factory=list)  # Module names imported in this file
     parent_id: Optional[str] = None # ID of the parent chunk (if this is a child)
     is_child: bool = False       # True if this is a split child chunk
+    language: str = "python"     # A name in LANGUAGES; not part of the embedded text
 
     @property
     def display_name(self) -> str:
@@ -74,6 +75,7 @@ class CodeChunker:
         rel_file_path: str,
         ast_nodes: List[ASTNode],
         source_code: str,
+        language: str = "python",
     ) -> List[CodeChunk]:
         """
         Create code chunks from a file's AST nodes.
@@ -82,6 +84,7 @@ class CodeChunker:
             rel_file_path: Relative path of the file within the repo.
             ast_nodes: List of ASTNode objects from the AST parser.
             source_code: Complete source code of the file.
+            language: A name in LANGUAGES.
 
         Returns:
             List of CodeChunk objects.
@@ -156,6 +159,8 @@ class CodeChunker:
         if import_names:
             for chunk in chunks:
                 chunk.import_names = import_names
+        for chunk in chunks:
+            chunk.language = language
 
         return chunks
 

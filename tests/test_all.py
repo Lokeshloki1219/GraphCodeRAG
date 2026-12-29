@@ -66,8 +66,8 @@ def test_file_scanner_on_click():
 # TEST 3: AST Parser
 # =========================================================================
 def test_ast_parser_basic():
-    from graphcoderag.ingestion.ast_parser import PythonASTParser, ASTNode
-    parser = PythonASTParser()
+    from graphcoderag.ingestion.ast_parser import CodeParser, ASTNode
+    parser = CodeParser()
 
     source = '''
 def hello(name: str) -> str:
@@ -108,8 +108,8 @@ class Animal:
 
 
 def test_ast_parser_decorators():
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
-    parser = PythonASTParser()
+    from graphcoderag.ingestion.ast_parser import CodeParser
+    parser = CodeParser()
 
     source = '''
 @staticmethod
@@ -133,8 +133,8 @@ def name(self):
 
 
 def test_ast_parser_empty_file():
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
-    parser = PythonASTParser()
+    from graphcoderag.ingestion.ast_parser import CodeParser
+    parser = CodeParser()
     tree = parser.parse_source("")
     nodes = parser.extract_functions_and_classes(tree, "")
     assert nodes == [], f"Empty source should produce no nodes, got {len(nodes)}"
@@ -142,8 +142,8 @@ def test_ast_parser_empty_file():
 
 
 def test_ast_parser_broken_syntax():
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
-    parser = PythonASTParser()
+    from graphcoderag.ingestion.ast_parser import CodeParser
+    parser = CodeParser()
     # Tree-sitter should handle broken syntax gracefully
     source = "def broken(:\n    pass\n\ndef valid():\n    return 42\n"
     tree = parser.parse_source(source)
@@ -158,9 +158,9 @@ def test_ast_parser_broken_syntax():
 # TEST 4: Code Chunker
 # =========================================================================
 def test_code_chunker():
-    from graphcoderag.ingestion.ast_parser import PythonASTParser, ASTNode
+    from graphcoderag.ingestion.ast_parser import CodeParser, ASTNode
     from graphcoderag.ingestion.code_chunker import CodeChunker, CodeChunk
-    parser = PythonASTParser()
+    parser = CodeParser()
     chunker = CodeChunker()
 
     source = '''import os
@@ -234,8 +234,8 @@ from typing import List, Dict
 from . import utils
 from ..config import VALUE
 '''
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
-    parser = PythonASTParser()
+    from graphcoderag.ingestion.ast_parser import CodeParser
+    parser = CodeParser()
     tree = parser.parse_source(source)
 
     edges = extractor.extract_from_file(tree, source, "test.py")
@@ -252,9 +252,9 @@ from ..config import VALUE
 
 def test_dependency_extractor_calls():
     from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
+    from graphcoderag.ingestion.ast_parser import CodeParser
     extractor = DependencyExtractor()
-    parser = PythonASTParser()
+    parser = CodeParser()
 
     source = '''
 def alpha():
@@ -284,9 +284,9 @@ def gamma(a, b):
 
 def test_dependency_extractor_containment():
     from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
+    from graphcoderag.ingestion.ast_parser import CodeParser
     extractor = DependencyExtractor()
-    parser = PythonASTParser()
+    parser = CodeParser()
 
     source = '''
 class MyClass:
@@ -308,9 +308,9 @@ class MyClass:
 
 def test_dependency_extractor_inheritance():
     from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
+    from graphcoderag.ingestion.ast_parser import CodeParser
     extractor = DependencyExtractor()
-    parser = PythonASTParser()
+    parser = CodeParser()
 
     source = '''
 class Base:
@@ -337,12 +337,12 @@ class Multi(Base, dict):
 def test_full_pipeline_click():
     """Parse all of Click without errors."""
     from graphcoderag.ingestion.file_scanner import scan_repository
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
+    from graphcoderag.ingestion.ast_parser import CodeParser
     from graphcoderag.ingestion.code_chunker import CodeChunker
     from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
 
     files = scan_repository("data/repos/click")
-    parser = PythonASTParser()
+    parser = CodeParser()
     chunker = CodeChunker()
     dep_extractor = DependencyExtractor()
 
