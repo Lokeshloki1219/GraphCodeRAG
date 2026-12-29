@@ -281,24 +281,16 @@ class HybridRetriever:
 
             q_emb = embed_query(query)[0]  # (768,), L2-normalized, with query prefix
 
-            # Try to get embeddings from the AST vector store directly
-            # This is faster and more accurate than re-embedding chunk names
-            ast_store = self.vector_retriever.store
+            store = self.vector_retriever.store
 
             for gr in graph_only_chunks:
-                cos_sim = None
-
-                # Method 1: Look up stored embedding vector by chunk_id
-                if hasattr(ast_store, 'get_embedding_by_id'):
-                    stored_emb = ast_store.get_embedding_by_id(gr.chunk_id)
-                    if stored_emb is not None:
-                        cos_sim = float(np.dot(q_emb, stored_emb))
-
-                # Method 2: Fall back to embedding the chunk name
-                if cos_sim is None:
-                    text = gr.name or gr.chunk_id
-                    chunk_emb = embed_texts([text])[0]
-                    cos_sim = float(np.dot(q_emb, chunk_emb))
+                # Its own vector, or those of its parts if it is large
+                vectors = [store.get_embedding_by_id(gr.chunk_id)]
+                if vectors[0] is None:
+                    vectors = [store.get_embedding_by_id(part) for part in store.part_ids(gr.chunk_id)]
+                if not vectors:
+                    vectors = embed_texts([gr.name or gr.chunk_id])
+                cos_sim = max(float(np.dot(q_emb, v)) for v in vectors)
 
                 # SCALE MISMATCH FIX: VectorRetriever returns scores mapped via
                 # similarity = 1.0 - (distance / 2.0) where distance = 1.0 - cos_sim

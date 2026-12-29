@@ -119,6 +119,7 @@ class FaissVectorStore:
         self.file_index: Dict[str, Set[str]] = defaultdict(set)
         self.class_index: Dict[str, Set[str]] = defaultdict(set)
         self.type_index: Dict[str, Set[str]] = defaultdict(set)
+        self._parts: Dict[str, List[str]] = defaultdict(list)
 
         for cid, meta in self.metadata.items():
             fp = meta.get("file_path", "")
@@ -127,6 +128,8 @@ class FaissVectorStore:
             pc = meta.get("parent_class", "")
             if pc:
                 self.class_index[pc].add(cid)
+            if meta.get("parent_id") and cid in self.id_to_idx:
+                self._parts[meta["parent_id"]].append(cid)
             ct = meta.get("chunk_type", "")
             if ct:
                 self.type_index[ct].add(cid)
@@ -340,6 +343,10 @@ class FaissVectorStore:
         if idx is None:
             return None
         return self.index.reconstruct(idx)
+
+    def part_ids(self, chunk_id: str) -> List[str]:
+        """Parts of a large chunk that have a vector. The large chunk itself has none."""
+        return self._parts.get(chunk_id, [])
 
     def clear(self):
         """Delete the index and start fresh."""

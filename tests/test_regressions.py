@@ -20,7 +20,7 @@ from graphcoderag.ingestion.file_scanner import scan_repository
 from graphcoderag.ingestion.link_resolver import link_by_name
 from graphcoderag.retrieval import graph_retriever
 from graphcoderag.retrieval.query_analyzer import QueryAnalyzer
-from graphcoderag.storage import faiss_store, graph_store
+from graphcoderag.storage import embedding, faiss_store, graph_store
 from tests.conftest import fake_embed
 
 pytestmark = pytest.mark.usefixtures("sandbox")
@@ -177,6 +177,28 @@ def test_graph_results_carry_their_code_and_foreign_ones_are_dropped():
     graph = [r for r in hybrid.retrieve("q") if r.source == "graph"]
     assert [r.chunk_id for r in graph] == [last["chunk_id"]]
     assert graph[0].source_code and graph[0].start_line
+
+
+def test_a_large_graph_result_is_scored_by_its_best_part(monkeypatch):
+    from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+    chunks, _ = _parse("def near():\n    pass\n\ndef big():\n" + "    pass\n" * 400)
+    store = faiss_store.FaissVectorStore("t")
+    store.add_chunks(chunks)
+    ids = {c.display_name: c.chunk_id for c in chunks}
+    parts = store.part_ids(ids["big"])
+    assert parts == [c.chunk_id for c in chunks if c.is_child] and len(parts) > 1
+    assert store.part_ids(ids["near"]) == []
+
+    query = fake_embed(["q"])[0]
+    vectors = {ids["near"]: query, **{part: -query for part in parts}, parts[1]: query * 0.6}
+    store.get_embedding_by_id = vectors.get
+    monkeypatch.setattr(embedding, "embed_texts", lambda *a, **k: pytest.fail("embedded a name"))
+    hybrid = HybridRetriever(vector_store=store, graph_store=SimpleNamespace())
+    seed = SimpleNamespace(chunk_id=ids["near"], file_path="app.py", score=1.0, source="")
+    big = graph_retriever.GraphRetrievalResult(ids["big"], "big", "app.py", "function", "", 1, 0.5)
+    found = {r.chunk_id: r.score for r in hybrid._merge_and_score([seed], [big], query="q")}
+    # similarity 0.6 is scaled to 0.8; one hop away counts 0.5
+    assert found[ids["big"]] == pytest.approx(0.75 * 0.8 + 0.25 * 0.5)
 
 
 def test_search_uses_the_graph_beside_its_index():
