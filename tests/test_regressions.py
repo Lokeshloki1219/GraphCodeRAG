@@ -23,6 +23,7 @@ from graphcoderag.ingestion.code_chunker import CodeChunk, CodeChunker
 from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
 from graphcoderag.ingestion.file_scanner import scan_repository
 from graphcoderag.retrieval import graph_retriever
+from graphcoderag.retrieval.query_analyzer import QueryAnalyzer
 from graphcoderag.storage import embedding, faiss_store, graph_store
 
 SOURCE = '''import os
@@ -139,6 +140,29 @@ def test_a_failed_openai_judge_call_is_reported_not_parsed():
 
 
 # ── Ingestion ──
+
+def test_a_name_shared_by_several_entities_matches_all_of_them():
+    """Keeping one made results depend on set order, which changes at every start."""
+    found = QueryAnalyzer().extract_entities(
+        "mark raises an error in raises.py",
+        known_classes={"Mark", "MARK"},
+        known_files={"src/raises.py", "testing\\raises.py", "src/other.py"},
+        known_functions={"raises", "Raises"},
+    )
+    assert found.classes == ["MARK", "Mark"]
+    assert set(found.files) == {"src/raises.py", "testing\\raises.py"}
+    assert found.functions == ["Raises", "raises"]
+
+
+def test_equal_scores_are_ordered_the_same_way_every_time():
+    store = faiss_store.FaissVectorStore("ties")
+    store.chunk_ids = [f"c{i}" for i in range(20)]
+    store.index.add(np.repeat(_fake_embed(["same"]), 20, axis=0))
+    store.metadata = {cid: {} for cid in store.chunk_ids}
+    store._rebuild_cache()
+    ids = [r["chunk_id"] for r in store.search_filtered("q", 5, set(store.chunk_ids[:10]))]
+    assert ids == ["c9", "c8", "c7", "c6", "c5"]
+
 
 def test_scanner_ignores_folder_names_above_the_repo(tmp_path):
     repo = tmp_path / "build" / "repo"

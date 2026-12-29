@@ -181,7 +181,7 @@ class FaissVectorStore:
             score = float(np.dot(q_vec, vec))
             scored.append((score, cid))
 
-        scored.sort(key=lambda t: t[0], reverse=True)
+        scored.sort(reverse=True)  # chunk_id breaks ties: set order changes at every start
         results = []
         for score, cid in scored[:top_k]:
             results.append({

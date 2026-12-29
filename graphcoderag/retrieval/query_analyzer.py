@@ -20,7 +20,7 @@ Usage:
 """
 import re
 from dataclasses import dataclass, field
-from typing import List, Set
+from typing import Dict, List, Set
 
 
 @dataclass
@@ -48,6 +48,14 @@ class QueryAnalyzer:
     pulled from the FAISS metadata indexes.  It never calls an LLM.
     """
 
+    @staticmethod
+    def _group_by_lower(names: Set[str], key=lambda name: name) -> Dict[str, List[str]]:
+        """Map each lower-cased key to every name that has it, in a fixed order."""
+        groups: Dict[str, List[str]] = {}
+        for name in sorted(n for n in names if n):
+            groups.setdefault(key(name).lower(), []).append(name)
+        return groups
+
     def extract_entities(
         self,
         query: str,
@@ -69,16 +77,13 @@ class QueryAnalyzer:
         """
         entities = QueryEntities(raw_query=query)
 
-        # Build case-insensitive lookup maps  (lower -> original)
-        cls_map = {c.lower(): c for c in known_classes if c}
-        file_map = {f.lower(): f for f in known_files if f}
+        # Build case-insensitive lookup maps  (lower -> all originals)
+        cls_map = self._group_by_lower(known_classes)
+        file_map = self._group_by_lower(known_files)
         # Also index basenames so "core.py" matches "src/core.py"
-        file_basename_map = {}
-        for f in known_files:
-            if f:
-                basename = f.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-                file_basename_map[basename.lower()] = f
-        func_map = {fn.lower(): fn for fn in known_functions if fn}
+        file_basename_map = self._group_by_lower(
+            known_files, key=lambda f: f.rsplit("/", 1)[-1].rsplit("\\", 1)[-1])
+        func_map = self._group_by_lower(known_functions)
 
         tokens = _TOKEN_RE.findall(query)
 
@@ -95,40 +100,40 @@ class QueryAnalyzer:
                 for part in parts:
                     p_low = part.lower()
                     if p_low in cls_map and p_low not in seen_cls:
-                        entities.classes.append(cls_map[p_low])
+                        entities.classes.extend(cls_map[p_low])
                         seen_cls.add(p_low)
                     if p_low in func_map and p_low not in seen_funcs:
-                        entities.functions.append(func_map[p_low])
+                        entities.functions.extend(func_map[p_low])
                         seen_funcs.add(p_low)
                 # Also check the full dotted name as a file (e.g., "config.py")
                 if low in file_map and low not in seen_files:
-                    entities.files.append(file_map[low])
+                    entities.files.extend(file_map[low])
                     seen_files.add(low)
                 elif low in file_basename_map and low not in seen_files:
-                    entities.files.append(file_basename_map[low])
+                    entities.files.extend(file_basename_map[low])
                     seen_files.add(low)
                 continue
 
             # --- Plain token matching ---
             # Check file (with or without .py suffix)
             if low in file_map and low not in seen_files:
-                entities.files.append(file_map[low])
+                entities.files.extend(file_map[low])
                 seen_files.add(low)
             elif low in file_basename_map and low not in seen_files:
-                entities.files.append(file_basename_map[low])
+                entities.files.extend(file_basename_map[low])
                 seen_files.add(low)
             elif (low + ".py") in file_basename_map and low not in seen_files:
-                entities.files.append(file_basename_map[low + ".py"])
+                entities.files.extend(file_basename_map[low + ".py"])
                 seen_files.add(low)
 
-            # Check class (case-insensitive, but prefer exact casing)
+            # Check class (case-insensitive)
             if low in cls_map and low not in seen_cls:
-                entities.classes.append(cls_map[low])
+                entities.classes.extend(cls_map[low])
                 seen_cls.add(low)
 
             # Check function
             if low in func_map and low not in seen_funcs:
-                entities.functions.append(func_map[low])
+                entities.functions.extend(func_map[low])
                 seen_funcs.add(low)
 
         return entities
