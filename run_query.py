@@ -12,9 +12,13 @@ Usage:
     python run_query.py --interactive
     python run_query.py --query "..." --vector-only  (baseline comparison)
     python run_query.py --query "..." --repo click   (when several repos are loaded)
+    python run_query.py --callers echo               (who calls it? also utils.py:echo)
+    python run_query.py --impact Context.invoke      (what does a change to it affect?)
 """
 import argparse
 import sys
+from collections import defaultdict
+from pathlib import Path
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -206,6 +210,73 @@ def _display_context(results: list):
     console.print()
 
 
+def show_callers(target: str, repo: str = "") -> int:
+    """Print what calls a function or class. Returns the exit code."""
+    def answer(graph, definition):
+        found = graph.callers([d["chunk_id"] for d in definition])
+        width = max((len(c["name"]) for c in found), default=0)
+        print("  called by" if found else "  No callers found.")
+        for c in found:
+            print(f"    {c['name']:<{width}}   {_place(c)}:{c['line']}")
+        if definition[-1]["chunk_type"] == "class":
+            print("  Callers of its methods are not included. Use --impact.")
+    return _ask_graph(target, repo, answer)
+
+
+def show_impact(target: str, repo: str = "") -> int:
+    """Print how much of the repo a change to a function or class can reach. Returns the exit code."""
+    def answer(graph, definition):
+        files = defaultdict(list)  # steps away -> file of each place
+        for place in graph.impact([d["chunk_id"] for d in definition]):
+            files[place["distance"]].append(place["file_path"])
+        for steps, found in files.items():
+            places = _count(len(found), "place")
+            print(f"  {_count(steps, 'step'):<8}{places:>12} in {_count(len(set(found)), 'file')}")
+        if not files:
+            print("  Nothing found that depends on it.")
+    return _ask_graph(target, repo, answer)
+
+
+def _place(node: dict) -> str:
+    return node["file_path"].replace("\\", "/")
+
+
+def _count(number: int, word: str) -> str:
+    return f"{number:,} {word}{'' if number == 1 else 's'}"
+
+
+def _ask_graph(target: str, repo: str, answer) -> int:
+    """Find the one definition that `target` names and let `answer` print about it."""
+    from graphcoderag.storage import faiss_store
+    from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
+
+    file, _, name = target.rpartition(":")
+    try:
+        folder = Path(faiss_store.FAISS_INDEX_DIR) / faiss_store.pick_cli_repo(repo)
+        with GraphStore(folder) as graph:
+            definitions = defaultdict(list)  # overloads share a file and a name
+            for node in graph.find(name, file):
+                definitions[_place(node), node["name"]].append(node)
+            if not definitions:
+                print(f'No function or class named "{target}" in this repository.')
+                return 1
+            if len(definitions) > 1:
+                print(f'Several definitions match "{target}". Choose one:')
+                for path, full_name in definitions:
+                    print(f"  {path}:{full_name}")
+                return 1
+            (definition,) = definitions.values()
+            last = definition[-1]
+            print(f"{last['name']}   {_place(last)}:{last['start_line']}")
+            answer(graph, definition)
+            unresolved = graph.get_graph_stats()["counts"].get("unresolved", 0)
+    except (ValueError, GraphNotLoaded) as e:
+        print(e)
+        return 1
+    print(f"\n{unresolved:,} calls in this repository could not be resolved, so this list may be incomplete.")
+    return 0
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="GraphCodeRAG Query Interface")
     parser.add_argument("--query", "-q", type=str, help="Question to ask about the codebase")
@@ -216,7 +287,14 @@ if __name__ == "__main__":
                         help="Prompt template type")
     parser.add_argument("--top-k", type=int, default=15, help="Number of context chunks")
     parser.add_argument("--repo", default="", help="Folder name of the loaded repository")
+    parser.add_argument("--callers", metavar="NAME", help="Show what calls a function or class")
+    parser.add_argument("--impact", metavar="NAME", help="Show how much a change to it can affect")
     args = parser.parse_args()
+
+    if args.callers:
+        sys.exit(show_callers(args.callers, args.repo))
+    if args.impact:
+        sys.exit(show_impact(args.impact, args.repo))
 
     from graphcoderag.storage.faiss_store import pick_cli_repo
     try:
@@ -237,5 +315,5 @@ if __name__ == "__main__":
             top_k=args.top_k,
         )
     else:
-        console.print("[red]Error: Provide --query or --interactive[/red]")
+        console.print("[red]Error: Provide --query, --interactive, --callers or --impact[/red]")
         sys.exit(1)

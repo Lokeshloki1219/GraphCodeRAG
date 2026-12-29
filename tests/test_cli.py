@@ -2,6 +2,7 @@
 import pytest
 
 import run_ingestion
+import run_query
 from graphcoderag.storage import faiss_store
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection, cli_repos, pick_cli_repo
 from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
@@ -108,3 +109,99 @@ def test_an_empty_folder_does_not_erase_the_previous_load(tmp_path):
     assert _names(repo) == {"help", "run"}
     with _graph(repo) as graph:
         assert graph.find("run")
+
+
+# ── Who calls this, and what does a change affect ──
+
+TOOLS = {
+    "tools.py": "def echo():\n    pass\n\nclass Box:\n    def open(self):\n        self.shut()\n\n"
+                "    def shut(self):\n        pass\n",
+    "pkg/app.py": "from tools import echo, Box\n\ndef start():\n    x = 1\n    echo()\n    echo()\n\n"
+                  "class Lid(Box):\n    def close(self):\n        self.shut()\n\n"
+                  "def main():\n    start()\n\ndef quit(x):\n    x.nope()\n",
+    "other.py": "def start():\n    pass\n",
+    "stubs.py": "from typing import overload\n\n@overload\ndef pick(a: int): ...\n@overload\n"
+                "def pick(a: str): ...\ndef pick(a):\n    pass\n\ndef use():\n    pick(1)\n",
+}
+
+
+@pytest.fixture
+def loaded(tmp_path, capsys):
+    """Ask one of the two questions about TOOLS; gives the exit code and the lines shown."""
+    folder = tmp_path / "tools"
+    for name, source in TOOLS.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(source, encoding="utf-8")
+    run_ingestion.run_ingestion(str(folder))
+    capsys.readouterr()
+
+    def ask(question, name):
+        code = question(name)
+        return code, [" ".join(line.split()) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    return ask
+
+
+NOTE = "1 calls in this repository could not be resolved, so this list may be incomplete."
+
+
+def test_callers_name_the_function_file_and_line(loaded):
+    code, shown = loaded(run_query.show_callers, "echo")
+    assert code == 0
+    assert shown[:3] == ["echo tools.py:1", "called by", "start pkg/app.py:5"]
+    assert shown[-1] == NOTE
+    assert not any("main" in line for line in shown)
+
+
+def test_callers_of_nothing(loaded):
+    code, shown = loaded(run_query.show_callers, "main")
+    assert code == 0 and "No callers found." in shown and shown[-1] == NOTE
+
+
+def test_callers_of_a_class_point_to_impact(loaded):
+    _, shown = loaded(run_query.show_callers, "Box")
+    assert "Callers of its methods are not included. Use --impact." in shown
+
+
+def test_impact_follows_callers_of_callers(loaded):
+    code, shown = loaded(run_query.show_impact, "echo")
+    # 1 step: start, and the file that imports echo. 2 steps: main
+    assert (code, shown) == (0, ["echo tools.py:1", "1 step 2 places in 1 file", "2 steps 1 place in 1 file", NOTE])
+
+
+def test_impact_of_a_class_counts_callers_of_its_methods(loaded):
+    code, shown = loaded(run_query.show_impact, "Box")
+    # Lid inherits it, Lid.close calls Box.shut, and the file imports it
+    assert (code, shown) == (0, ["Box tools.py:4", "1 step 3 places in 1 file", NOTE])
+
+
+def test_impact_of_something_unused(loaded):
+    _, shown = loaded(run_query.show_impact, "main")
+    assert shown == ["main pkg/app.py:12", "Nothing found that depends on it.", NOTE]
+
+
+def test_a_name_in_two_files_must_be_chosen(loaded):
+    code, shown = loaded(run_query.show_callers, "start")
+    assert code == 1
+    assert {"other.py:start", "pkg/app.py:start"} <= set(shown)
+    code, shown = loaded(run_query.show_callers, "app.py:start")
+    assert code == 0 and "main pkg/app.py:13" in shown
+
+
+def test_overloads_are_one_definition(loaded):
+    code, shown = loaded(run_query.show_callers, "pick")
+    assert code == 0 and shown[0] == "pick stubs.py:7" and "use stubs.py:11" in shown
+
+
+def test_an_unknown_name(loaded):
+    for question in (run_query.show_callers, run_query.show_impact):
+        assert loaded(question, "nothing[/x]") == (
+            1, ['No function or class named "nothing[/x]" in this repository.'])
+
+
+def test_questions_need_a_loaded_graph(tmp_path, capsys):
+    assert run_query.show_callers("echo") == 1
+    assert "No repository is loaded" in capsys.readouterr().out
+    run_ingestion.run_ingestion(_repo(tmp_path / "app"), skip_graph=True)
+    capsys.readouterr()
+    assert run_query.show_impact("run") == 1
+    assert "Load it again" in capsys.readouterr().out
