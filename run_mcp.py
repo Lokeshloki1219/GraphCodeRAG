@@ -14,6 +14,7 @@ import logging
 import os
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, List
 
@@ -23,14 +24,22 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from graphcoderag.ingestion.file_scanner import scan_repository
-from graphcoderag.storage.faiss_store import cli_collection
+from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+from graphcoderag.storage import faiss_store
 from run_ingestion import run_ingestion
-from run_query import _count
+from run_query import _count, _place, callers_lines, graph_answer, impact_lines
 
 logger = logging.getLogger(__name__)
 
 FOLDERS: List[str] = []  # named on the command line
 _one_at_a_time = threading.Lock()
+
+MAX_CODE = 1500   # characters of each search result
+MAX_PLACES = 100  # in a list of callers or of what a change affects
+# The command line's advice, in the words of these tools
+ADVICE = {"Run run_ingestion.py first.": "Load one with load_repository.",
+          "Load it again.": "Load it again with load_repository.",
+          "Choose one with --repo:": "Choose one with repo:"}
 
 mcp = MCPServer("graphcoderag", instructions=(
     "Answers questions about Python repositories from a saved index and code graph: where code for a question is, "
@@ -49,7 +58,10 @@ def _working():
             if isinstance(error, SystemExit):  # run_ingestion printed the reason and gave up
                 error = error.__context__ or error
             logger.warning("A tool failed", exc_info=error)
-            raise ToolError(str(error)) from error
+            text = str(error)
+            for old, new in ADVICE.items():
+                text = text.replace(old, new)
+            raise ToolError(text) from error
 
 
 def _allowed_folder(path: str) -> Path:
@@ -96,9 +108,100 @@ def load_repository(
                                         *failed]))
         read = len(repo.files) - len(repo.failed)
         return "\n".join([
-            f"Loaded {folder} as {cli_collection(str(folder))}",
+            f"Loaded {folder} as {faiss_store.cli_collection(str(folder))}",
             f"{_count(read, 'file')}, {_count(len(repo.chunks), 'piece')}, {_count(len(repo.links), 'link')}",
             *failed])
+
+
+Repo = Annotated[str, Field(description=(
+    "Name of the loaded repository. Leave it out when only one is loaded; with several, the error lists them."))]
+Name = Annotated[str, Field(min_length=1, description=(
+    "Function or class: echo, Context.invoke for a method, or utils.py:echo when several files define it"))]
+READS = {"read_only_hint": True, "open_world_hint": False}
+
+
+def _about(collection: str, file: str) -> str:
+    """First line of every answer. *file* is the one it comes from, written at the end of a load."""
+    written = (Path(faiss_store.FAISS_INDEX_DIR) / collection / file).stat().st_mtime
+    return (f"Repository: {collection}   {faiss_store._source(collection)}   "
+            f"loaded {datetime.fromtimestamp(written):%Y-%m-%d %H:%M}")
+
+
+@mcp.tool(structured_output=False, annotations=ToolAnnotations(title="Search code by meaning", **READS))
+def search_code(
+    question: Annotated[str, Field(min_length=1, description="What the code should do, in plain words")],
+    repo: Repo = "",
+) -> str:
+    """Find the code in a loaded repository that fits a question, best match first.
+
+    Useful when the words used in the code are not known. Returns up to 13 functions, classes and modules with
+    their file, lines and code; long code is cut. The first search after the start takes some seconds longer.
+    To find the uses of a known function or class, use find_callers.
+    """
+    with _working():
+        collection = faiss_store.pick_cli_repo(repo)
+        search = HybridRetriever(collection_name=collection)
+        try:
+            store = search.vector_retriever.store
+            if store.damaged or not store.count():
+                raise ValueError(f"The search index of {collection} is missing or incomplete. Load it again.")
+            results = search.retrieve(question)
+        finally:
+            search.close()
+        answer = [_about(collection, "metadata.json")]
+        for number, r in enumerate(results, 1):
+            answer.append(f"\n{number}. {r.name}   {_place(vars(r))}:{r.start_line}-{r.end_line}   ({r.chunk_type})\n"
+                          f"{r.source_code[:MAX_CODE]}")
+            if len(r.source_code) > MAX_CODE:
+                answer.append(f"... {len(r.source_code) - MAX_CODE:,} more characters, up to line {r.end_line}")
+        return "\n".join(answer)
+
+
+def _ask_graph(name: str, repo: str, lines) -> str:
+    def shortened(graph, definition):
+        found = list(lines(graph, definition))
+        places = [i for i, line in enumerate(found) if line.startswith("    ")]
+        if len(places) > MAX_PLACES:
+            more = f"    ... and {len(places) - MAX_PLACES:,} more places"
+            found[places[MAX_PLACES]:places[-1] + 1] = [more]
+        return found
+    with _working():
+        collection = faiss_store.pick_cli_repo(repo)
+        answer = graph_answer(Path(faiss_store.FAISS_INDEX_DIR) / collection, name, shortened)
+        return (f"{_about(collection, 'graph.sqlite')}\n{answer}\n"
+                "Test files are not loaded, so uses in tests are not listed.")
+
+
+@mcp.tool(structured_output=False, annotations=ToolAnnotations(title="Find what uses a function", **READS))
+def find_callers(name: Name, repo: Repo = "") -> str:
+    """List every known place that uses a function or class directly, with file and line.
+
+    Says how it is used: called, created, used as a decorator, or referred to (type hints, callbacks). Follows
+    imports and base classes, so it does not mix up equal names. Says how many calls could not be resolved.
+    For uses of those uses, use find_impact.
+    """
+    def lines(graph, definition):
+        yield from callers_lines(graph, definition)
+        if definition[-1]["chunk_type"] == "class":
+            yield "  Callers of its methods are not included. Use find_impact."
+    return _ask_graph(name, repo, lines)
+
+
+@mcp.tool(structured_output=False, annotations=ToolAnnotations(title="Find what a change affects", **READS))
+def find_impact(name: Name, repo: Repo = "") -> str:
+    """List what a change to a function or class can affect: its users, their users, and so on up to 3 steps.
+
+    Counts the places for each step, then names them, nearest first, with the file and line where each is
+    defined. For a class, uses of its methods count too. For only the direct uses, use find_callers.
+    """
+    def lines(graph, definition):
+        yield from impact_lines(graph, definition)
+        places = graph.impact([d["chunk_id"] for d in definition])
+        for p in places:
+            yield f"    {_count(p['distance'], 'step'):<8}{p['name']}   {_place(p)}:{p['start_line']}"
+        if places:
+            yield "  Places more than 3 steps away are not included."
+    return _ask_graph(name, repo, lines)
 
 
 def main() -> None:
