@@ -34,6 +34,14 @@ def test_loading_a_repo_stores_its_index_and_graph(tmp_path):
         assert [r["name"] for r in graph.callers([graph.find("help")[0]["chunk_id"]])] == ["run"]
 
 
+def test_loading_again_says_what_was_kept(tmp_path, capsys):
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    assert "Embedded 2 pieces, kept 0" in capsys.readouterr().out
+    run_ingestion.run_ingestion(repo)
+    assert "Embedded 0 pieces, kept 2" in capsys.readouterr().out
+
+
 def test_loading_shows_what_was_linked(tmp_path, capsys):
     source = "import os\n\nclass A(dict):\n    def m(self):\n        run()\n\ndef run():\n    os.getcwd()\n    nope()\n"
     run_ingestion.run_ingestion(_repo(tmp_path / "app", source))
@@ -98,7 +106,7 @@ def test_a_failed_index_leaves_no_older_graph(tmp_path, monkeypatch):
 
     def broken(*_):
         raise RuntimeError("no memory")
-    monkeypatch.setattr(faiss_store.FaissVectorStore, "add_chunks", broken)
+    monkeypatch.setattr(faiss_store.FaissVectorStore, "replace", broken)
     with pytest.raises(SystemExit) as stopped:
         run_ingestion.run_ingestion(repo)
     assert stopped.value.code == 1

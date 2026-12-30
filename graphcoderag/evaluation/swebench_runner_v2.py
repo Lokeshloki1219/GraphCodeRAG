@@ -80,12 +80,9 @@ def _store(collection_name: str):
 
 
 def _sync_store(col: str, chunks: list):
-    """Embed the chunks, unless the saved index already holds exactly these."""
-    vs = _store(col)
-    if set(vs.metadata) != {c.chunk_id for c in chunks}:
-        vs.clear()
-        vs.add_chunks(chunks)
-    P(f"  FAISS[{col}]: {vs.count()} vectors")
+    """Make the saved index hold exactly these chunks."""
+    new, kept = _store(col).replace(chunks)
+    P(f"  FAISS[{col}]: embedded {new} pieces, kept {kept}")
 
 
 def ensure_baseline_ingested(repo_key: str) -> str:

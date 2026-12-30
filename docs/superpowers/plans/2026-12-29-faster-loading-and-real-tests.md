@@ -55,7 +55,7 @@ Inputs the spec implies but does not test. Each is pinned in the task named.
 - Produces: `FaissVectorStore.replace(self, chunks: list, batch_size: int = 8) -> Tuple[int, int]` (embedded, kept). `FaissVectorStore.damaged: bool`.
 - `add_chunks` and `clear` stay: the live tests use them.
 
-- [ ] **Step 1: Create the branch and commit what is already written**
+- [x] **Step 1: Create the branch and commit what is already written**
 
 ```bash
 git switch -c faster-loading-and-tests
@@ -63,7 +63,7 @@ git add README.md docs/superpowers/specs/2026-12-29-faster-loading-and-real-test
 git commit -m "docs: Design and plan for faster loading and real tests"
 ```
 
-- [ ] **Step 2: Write the failing tests** in `tests/test_regressions.py` (existing helpers `_parse`, `fake_embed`, fixture `sandbox`). `_store()` is `faiss_store.FaissVectorStore("t")`. `embedded` is a fixture that wraps `faiss_store.embed_texts` and collects every text it receives.
+- [x] **Step 2: Write the failing tests** in `tests/test_regressions.py` (existing helpers `_parse`, `fake_embed`, fixture `sandbox`). `_store()` is `faiss_store.FaissVectorStore("t")`. `embedded` is a fixture that wraps `faiss_store.embed_texts` and collects every text it receives.
 
 ```python
 def test_loading_again_embeds_only_new_text(embedded):
@@ -97,27 +97,27 @@ More tests, one behaviour each:
 
 In `tests/test_cli.py`: `test_loading_again_says_what_was_kept`. The second `run_ingestion` of the same repo prints `Embedded 0 pieces, kept 2`.
 
-- [ ] **Step 3: Run them.** `python -m pytest tests/test_regressions.py tests/test_cli.py -q` Expected: the new tests FAIL (`replace` missing), the old ones pass.
+- [x] **Step 3: Run them.** `python -m pytest tests/test_regressions.py tests/test_cli.py -q` Expected: the new tests FAIL (`replace` missing), the old ones pass.
 
-- [ ] **Step 4: Implement in `faiss_store.py`**
+- [x] **Step 4: Implement in `faiss_store.py`**
   - Fingerprint: `sha256(f"{SFR_EMBEDDING_MODEL}\0{chunk.to_embedding_text()}")`, hex. `self.fingerprints: List[str]`, in the order of `chunk_ids`, saved in `metadata.json` as `"fingerprints"`. Missing means `[]`.
   - `add_chunks` also appends fingerprints. If an old index has none, it pads with `""`, and `""` is never reused.
   - `replace` builds index, metadata and ids from the new chunks in chunk order, taking known vectors with `index.reconstruct`. It assigns the new state and saves only after embedding worked.
   - `_save` writes both `.tmp` files, puts the SHA-256 of the index file into the details as `"index_sha256"`, and then replaces **`metadata.json` first, `index.faiss` second**. With this order, a crash in between always leaves a new checksum beside an old index.
   - `_load`: if `index_sha256` is there and does not match the file, set `damaged = True`, start empty, and `logger.warning(f"The saved index of {name} is incomplete. Load the repository again.")`.
 
-- [ ] **Step 5: Use it.**
+- [x] **Step 5: Use it.**
   - `run_ingestion.py`: `new, kept = vector_store.replace(all_chunks)`, print `Embedded {new:,} pieces, kept {kept:,}` in place of the two lines there now.
   - `api.py`: `vs.replace(repo.chunks)`. In chat, a damaged store returns `{"role": "assistant", "content": "The saved index is incomplete. Load this repository again.", "trace": {}}` before anything is searched. In `/api/search`, `HTTPException(409, "The saved index is incomplete. Load this repository again.")`, raised outside the `try` that turns errors into 500.
   - `_sync_store`: always `replace`, and print both numbers.
 
-- [ ] **Step 6: Run `FAST`.** Expected: all pass.
+- [x] **Step 6: Run `FAST`.** Expected: all pass.
 
-- [ ] **Step 7: Check on real code**, the two repos at the same time.
-  - `python scripts/check_search.py click --exact` and the same for `pytest`. Expected: recall unchanged, `result lists that differ: 0`.
+- [x] **Step 7: Check on real code**, the two repos at the same time.
+  - `python scripts/check_search.py click --exact` and the same for `pytest`. Expected: recall unchanged, and the same output as the code before this task. (8 of 45 lists differ from the saved results in both repos; the code before this task gives the same 8.)
   - A throwaway script, with indexes in a temporary folder: load, load again, compare. Expected: the second load embeds 0. Then change one line and load once more. Expected: the vectors differ from a fresh load by less than 0.00001 in every number, and the 15 questions return the same top 10.
 
-- [ ] **Step 8: Commit** `feat: Embed only the code that changed`
+- [x] **Step 8: Commit** `feat: Embed only the code that changed`
 
 ### Task 2: Old versions of a repo
 

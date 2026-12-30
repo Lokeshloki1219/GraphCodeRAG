@@ -70,13 +70,12 @@ def run_ingestion(
             console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
         else:
             try:
-                vector_store.clear()
-                console.print(f"  Embedding and storing {len(all_chunks)} chunks...")
-                vector_store.add_chunks(all_chunks)
+                console.print(f"  Embedding what changed in {len(all_chunks)} chunks...")
+                new, kept = vector_store.replace(all_chunks)
             except Exception as e:
                 console.print(f"  [red]Vector store error: {e}[/red]")
                 sys.exit(1)
-            console.print(f"  [green]Done![/green] Stored {vector_store.count()} embeddings\n")
+            console.print(f"  [green]Done![/green] Embedded {new:,} pieces, kept {kept:,}\n")
 
         console.print("[bold]Step 3/3:[/bold] Storing the code graph...")
         if skip_graph:

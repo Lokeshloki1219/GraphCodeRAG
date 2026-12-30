@@ -9,7 +9,7 @@ FAISS Vector Store — High-performance similarity search with embeddings.
 Usage:
     from graphcoderag.storage.faiss_store import FaissVectorStore
     store = FaissVectorStore(collection_name="click_embeddings")
-    store.add_chunks(chunks)
+    store.replace(chunks)  # embeds only text that is not stored yet
     results = store.search("how does routing work?", top_k=10)
 """
 import hashlib
@@ -18,11 +18,11 @@ import json
 import re
 import numpy as np
 import faiss
-from typing import List, Dict, Any, Optional, Set
+from typing import List, Dict, Any, Optional, Set, Tuple
 from pathlib import Path
 from collections import defaultdict
 
-from graphcoderag.config import FAISS_INDEX_DIR, SFR_EMBEDDING_DIMENSION
+from graphcoderag.config import FAISS_INDEX_DIR, SFR_EMBEDDING_DIMENSION, SFR_EMBEDDING_MODEL
 from graphcoderag.storage.embedding import embed_texts, embed_query
 
 import logging
@@ -66,6 +66,15 @@ def pick_cli_repo(name: str = "") -> str:
     raise ValueError(f"{problem} Choose one with --repo:\n{listed}")
 
 
+def _sha256_of(file) -> str:
+    return hashlib.sha256(Path(file).read_bytes()).hexdigest()
+
+
+def _fingerprint(text: str) -> str:
+    """Equal for text that gets the same vector."""
+    return hashlib.sha256(f"{SFR_EMBEDDING_MODEL}\0{text}".encode("utf-8", "surrogatepass")).hexdigest()
+
+
 class FaissVectorStore:
     """FAISS-based vector store for CodeRankEmbed embeddings."""
 
@@ -82,15 +91,25 @@ class FaissVectorStore:
         self.index: Optional[faiss.IndexFlatIP] = None
         self.metadata: Dict[str, Dict[str, Any]] = {}
         self.chunk_ids: List[str] = []
+        self.fingerprints: List[str] = []  # one per chunk_id, "" when unknown
+        self.damaged = False  # saving was interrupted: the repository must be loaded again
 
         self._load()
 
     def _load(self):
         """Load existing index + metadata from disk, or create empty."""
+        saved = None
         if self.index_path.exists() and self.meta_path.exists():
-            self.index = faiss.read_index(str(self.index_path))
             with open(self.meta_path, "r") as f:
                 saved = json.load(f)
+            # Indexes saved before checksums existed have none
+            if saved.get("index_sha256") not in (None, _sha256_of(self.index_path)):
+                logger.warning(f"The saved index of {self.collection_name} is incomplete. "
+                               "Load the repository again.")
+                self.damaged = True
+                saved = None
+        if saved is not None:
+            self.index = faiss.read_index(str(self.index_path))
             self.metadata = saved.get("metadata", {})
             # Handle legacy list format if necessary
             if isinstance(self.metadata, list):
@@ -98,13 +117,15 @@ class FaissVectorStore:
                 old_ids = saved.get("chunk_ids", [])
                 self.metadata = {cid: meta for cid, meta in zip(old_ids, self.metadata)}
             self.chunk_ids = saved.get("chunk_ids", [])
+            self.fingerprints = saved.get("fingerprints", [""] * len(self.chunk_ids))
             logger.info(f"FAISS[{self.collection_name}] loaded: {self.index.ntotal} vectors")
         else:
             # IndexFlatIP = inner-product (equivalent to cosine on L2-normalized vectors)
             self.index = faiss.IndexFlatIP(self.dimension)
             self.metadata = {}
             self.chunk_ids = []
-            
+            self.fingerprints = []
+
         # Rebuild O(1) lookup cache
         self._rebuild_cache()
 
@@ -235,7 +256,7 @@ class FaissVectorStore:
         return results
 
     def _save(self):
-        """Persist index + metadata to disk atomically."""
+        """Persist index + metadata to disk. Each file is replaced atomically."""
         tmp_index = str(self.index_path) + ".tmp"
         tmp_meta = str(self.meta_path) + ".tmp"
         
@@ -244,11 +265,36 @@ class FaissVectorStore:
             json.dump({
                 "chunk_ids": self.chunk_ids,
                 "metadata": self.metadata,
+                "fingerprints": self.fingerprints,
+                "index_sha256": _sha256_of(tmp_index),
             }, f)
-            
-        # Atomic replace prevents corruption if process dies
-        os.replace(tmp_index, str(self.index_path))
+
+        # Metadata first: if the process dies in between, its checksum does not fit the older index
         os.replace(tmp_meta, str(self.meta_path))
+        os.replace(tmp_index, str(self.index_path))
+        self.damaged = False
+
+    def replace(self, chunks: list, batch_size: int = 8) -> Tuple[int, int]:
+        """
+        Make the index hold exactly these chunks. Text that is already stored keeps its vector.
+
+        Returns:
+            How many pieces were embedded, and how many kept their vector.
+        """
+        before = self.index, self.metadata, self.chunk_ids, self.fingerprints
+        known = {}
+        if self.chunk_ids:
+            known = dict(zip(self.fingerprints, self.index.reconstruct_n(0, self.index.ntotal)))
+            known.pop("", None)
+        self.index, self.metadata, self.chunk_ids, self.fingerprints = (
+            faiss.IndexFlatIP(self.dimension), {}, [], [])
+        try:
+            embedded = self._add(chunks, batch_size, known)
+        except BaseException:
+            self.index, self.metadata, self.chunk_ids, self.fingerprints = before
+            self._rebuild_cache()
+            raise
+        return embedded, self.count() - embedded
 
     def add_chunks(self, chunks: list, batch_size: int = 8):
         """
@@ -258,9 +304,11 @@ class FaissVectorStore:
             chunks: List of CodeChunk objects with .to_embedding_text(), .chunk_id, etc.
             batch_size: Embedding batch size (for GPU memory management).
         """
-        if not chunks:
-            return
+        if chunks:
+            self._add(chunks, batch_size, {})
 
+    def _add(self, chunks: list, batch_size: int, known: Dict[str, np.ndarray]) -> int:
+        """Store chunks and save. Vectors come from *known* where possible. Returns how many were embedded."""
         indexable_texts = []
         indexable_ids = []
         existing_ids = set(self.chunk_ids)
@@ -293,15 +341,25 @@ class FaissVectorStore:
                     indexable_texts.append(c.to_embedding_text())
                     indexable_ids.append(c.chunk_id)
 
+        fingerprints = [_fingerprint(text) for text in indexable_texts]
+        new = [i for i, f in enumerate(fingerprints) if f not in known]
         if indexable_texts:
-            logger.info(f"Embedding {len(indexable_texts)} chunks...")
-            embeddings = embed_texts(indexable_texts, batch_size=batch_size, show_progress=len(indexable_texts) > 100)
-            self.index.add(embeddings)
+            vectors = np.empty((len(indexable_texts), self.dimension), dtype=np.float32)
+            for i, f in enumerate(fingerprints):
+                if f in known:
+                    vectors[i] = known[f]
+            if new:
+                logger.info(f"Embedding {len(new)} chunks...")
+                vectors[new] = embed_texts([indexable_texts[i] for i in new], batch_size=batch_size,
+                                           show_progress=len(new) > 100)
+            self.index.add(vectors)
             self.chunk_ids.extend(indexable_ids)
-            self._rebuild_cache()
+            self.fingerprints.extend(fingerprints)
+        self._rebuild_cache()
 
         self._save()
         logger.info(f"FAISS[{self.collection_name}]: {self.index.ntotal} total vectors")
+        return len(new)
 
     def search(self, query: str, top_k: int = 10) -> List[Dict[str, Any]]:
         """
@@ -359,6 +417,8 @@ class FaissVectorStore:
         self.index = faiss.IndexFlatIP(self.dimension)
         self.metadata = {}
         self.chunk_ids = []
+        self.fingerprints = []
+        self.damaged = False
         self._rebuild_cache()
         # Remove files
         if self.index_path.exists():

@@ -3,6 +3,7 @@ Regression tests. Fast and offline: a stand-in embedder replaces the model downl
 
     python -m pytest tests/test_regressions.py
 """
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -154,6 +155,150 @@ def test_clones_of_different_owners_and_branches_do_not_share_a_folder():
     assert clone_dir("https://github.com/a/tool.git", "main") == clone_dir(*urls[0])
 
 
+# ── Vectors of unchanged code ──
+
+TWO = "def a():\n    pass\n\ndef b():\n    pass\n"
+
+
+@pytest.fixture
+def embedded(monkeypatch):
+    """Every text that is embedded, in order."""
+    texts = []
+
+    def record(new, **options):
+        texts.extend(new)
+        return fake_embed(new)
+    monkeypatch.setattr(faiss_store, "embed_texts", record)
+    return texts
+
+
+def _index(name="t"):
+    return faiss_store.FaissVectorStore(name)
+
+
+def _vectors(store):
+    return store.index.reconstruct_n(0, store.count())
+
+
+def _old_format(store):
+    """Rewrite the details file as it was before fingerprints and the checksum."""
+    saved = json.loads(store.meta_path.read_text())
+    store.meta_path.write_text(json.dumps({k: saved[k] for k in ("chunk_ids", "metadata")}))
+
+
+def _crash_between_the_files(monkeypatch, store, chunks):
+    real, calls = faiss_store.os.replace, []
+
+    def replace(*paths):
+        calls.append(paths)
+        if len(calls) == 2:
+            raise OSError("power cut")
+        real(*paths)
+    with monkeypatch.context() as patch:
+        patch.setattr(faiss_store.os, "replace", replace)
+        with pytest.raises(OSError, match="power cut"):
+            store.replace(chunks)
+
+
+def test_loading_again_embeds_only_new_text(embedded):
+    chunks, _ = _parse(TWO)
+    assert _index().replace(chunks) == (2, 0)
+    embedded.clear()
+    assert _index().replace(chunks) == (0, 2) and embedded == []
+
+    # b changed, a only moved down: its vector stays, its line number is new
+    changed, _ = _parse("\n\ndef a():\n    pass\n\ndef b():\n    return 1\n")
+    assert _index().replace(changed) == (1, 1)
+    assert len(embedded) == 1 and "return 1" in embedded[0]
+    again, fresh = _index(), _index("fresh")
+    fresh.replace(changed)
+    assert again.chunk_ids == fresh.chunk_ids and again.metadata == fresh.metadata
+    assert np.allclose(_vectors(again), _vectors(fresh))
+
+
+def test_a_renamed_file_is_embedded_again(embedded):
+    chunks, _ = _parse(TWO)
+    _index().replace(chunks)
+    for chunk in chunks:
+        chunk.file_path = "other.py"
+    assert _index().replace(chunks) == (2, 0)
+
+
+def test_another_model_embeds_everything(embedded, monkeypatch):
+    chunks, _ = _parse(TWO)
+    _index().replace(chunks)
+    monkeypatch.setattr(faiss_store, "SFR_EMBEDDING_MODEL", "other")
+    assert _index().replace(chunks) == (2, 0)
+
+
+def test_removed_code_is_dropped(embedded):
+    chunks, _ = _parse(TWO)
+    _index().replace(chunks)
+    assert _index().replace(chunks[:1]) == (0, 1)
+    assert _index().count() == 1 and list(_index().metadata) == [chunks[0].chunk_id]
+    assert _index().replace([]) == (0, 0) and _index().count() == 0
+
+
+def test_an_old_index_can_be_searched_and_is_embedded_once(embedded):
+    chunks, _ = _parse(TWO)
+    _index().replace(chunks)
+    _old_format(_index())
+    assert _index().search("q") and not _index().damaged
+    assert _index().replace(chunks) == (2, 0)
+    assert _index().replace(chunks) == (0, 2)
+
+
+def test_adding_to_an_old_index_does_not_mix_up_vectors(embedded):
+    chunks, _ = _parse(TWO)
+    _index().replace(chunks[:1])
+    _old_format(_index())
+    _index().add_chunks(chunks[1:])
+    assert _index().replace(chunks) == (1, 1)
+    fresh = _index("fresh")
+    fresh.replace(chunks)
+    assert np.allclose(_vectors(_index()), _vectors(fresh))
+
+
+def test_a_failed_embedding_keeps_the_saved_index(embedded, monkeypatch):
+    chunks, _ = _parse(TWO)
+    store = _index()
+    store.replace(chunks)
+    saved = store.index_path.read_bytes(), store.meta_path.read_bytes()
+
+    def broken(*_, **__):
+        raise RuntimeError("no memory")
+    monkeypatch.setattr(faiss_store, "embed_texts", broken)
+    with pytest.raises(RuntimeError):
+        store.replace(_parse("def c():\n    pass\n")[0])
+    assert (store.index_path.read_bytes(), store.meta_path.read_bytes()) == saved
+    assert store.count() == 2 and store.search("q")
+
+
+@pytest.mark.parametrize("old_format", [False, True])
+def test_a_crash_between_the_two_files_is_noticed(embedded, monkeypatch, old_format):
+    chunks, _ = _parse(TWO)
+    _index().replace(chunks)
+    if old_format:
+        _old_format(_index())
+    changed, _ = _parse("def a():\n    return 1\n\ndef b():\n    return 2\n")
+    _crash_between_the_files(monkeypatch, _index(), changed)
+
+    store = _index()
+    assert store.damaged and store.count() == 0 and store.search("q") == []
+    assert store.replace(changed) == (2, 0) and not store.damaged
+    assert not _index().damaged and _index().count() == 2
+
+
+def test_evaluation_embeds_changed_code_with_the_same_lines(embedded):
+    from graphcoderag.evaluation.swebench_runner_v2 import _sync_store
+    before, after = _parse(TWO)[0], _parse(TWO.replace("pass", "quit"))[0]
+    assert [c.chunk_id for c in before] == [c.chunk_id for c in after]
+    _sync_store("t", before)
+    embedded.clear()
+    _sync_store("t", after)
+    assert len(embedded) == 2 and all("quit" in text for text in embedded)
+
+
 # ── Retrieval ──
 
 def test_graph_results_carry_their_code_and_foreign_ones_are_dropped():
@@ -252,7 +397,7 @@ def test_a_failed_ingest_leaves_no_older_graph(ingested, monkeypatch):
 
     def broken(*_):
         raise RuntimeError("no memory")
-    monkeypatch.setattr(faiss_store.FaissVectorStore, "add_chunks", broken)
+    monkeypatch.setattr(faiss_store.FaissVectorStore, "replace", broken)
     assert "Unexpected error" in api._ingest_and_create_workspace(wm, str(repo))
     with pytest.raises(graph_store.GraphNotLoaded):
         _graph(wm)
@@ -275,6 +420,21 @@ def test_a_damaged_graph_does_not_stop_search_or_loading(ingested):
     assert HybridRetriever(collection_name=index.collection_name).retrieve("Runner")
     assert api._ingest_and_create_workspace(wm, str(repo)) is None
     assert api.get_stats()["graph"] is True
+
+
+def test_a_damaged_index_asks_to_load_again(ingested, monkeypatch):
+    from fastapi import HTTPException
+    from graphcoderag.generation.generator import LLMGenerator
+    wm, repo = ingested
+    store = api._store(wm.get_active())
+    store.index_path.write_bytes(store.index_path.read_bytes()[:-1] + b"x")
+    monkeypatch.setattr(LLMGenerator, "generate", lambda *_: pytest.fail("answered without code"))
+    assert "Load this repository again" in api._run_query("Runner", wm.get_active())["content"]
+    with pytest.raises(HTTPException) as error:
+        api.global_search(api.SearchRequest(query="Runner"))
+    assert error.value.status_code == 409 and "Load this repository again" in error.value.detail
+    assert api._ingest_and_create_workspace(wm, str(repo)) is None
+    assert api.global_search(api.SearchRequest(query="Runner"))["results"]
 
 
 def test_status_without_a_repo():
