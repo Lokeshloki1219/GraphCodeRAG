@@ -7,6 +7,8 @@ Metrics implemented:
 - Precision@K: What fraction of top-K results are relevant?
 - Hit Rate@K: Did at least one relevant item appear in the top-K?
 - NDCG@K: Normalized Discounted Cumulative Gain
+- All found: Is every wanted file among the results?
+- Sign test: Is one method better than another, or is it chance?
 
 Usage:
     from graphcoderag.evaluation.metrics import compute_mrr, compute_recall_at_k
@@ -172,3 +174,20 @@ def compute_file_recall_at_k(
     top_k_files = set(f.replace("\\", "/") for f in retrieved_files[:k])
     found = len(top_k_files & relevant_set)
     return found / len(relevant_set)
+
+
+def all_found(found: List[str], wanted: List[str]) -> bool:
+    """True when every wanted path is among the found ones. False when nothing is wanted."""
+    paths = {f.replace("\\", "/") for f in found}
+    return bool(wanted) and all(w.replace("\\", "/") in paths for w in wanted)
+
+
+def sign_test(better: int, worse: int) -> float:
+    """
+    Exact two-sided sign test.
+
+    Returns:
+        How often chance alone gives a split at least as one-sided as this one (0 to 1).
+    """
+    n = better + worse
+    return min(1.0, 2 * sum(math.comb(n, i) for i in range(max(better, worse), n + 1)) / 2 ** n)

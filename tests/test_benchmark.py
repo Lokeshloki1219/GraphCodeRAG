@@ -1,10 +1,13 @@
 """Tests for old versions, questions, the benchmark and the self-test. Fast and offline."""
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from graphcoderag.evaluation.git_versions import git, write_version
+from graphcoderag.evaluation.metrics import all_found, sign_test
+from graphcoderag.evaluation.questions import clean_texts, load_questions
 
 pytestmark = pytest.mark.usefixtures("sandbox")
 
@@ -89,3 +92,48 @@ def test_a_partial_copy_gets_its_files(history, tmp_path):
     git(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", repo.as_uri(), "partial")
     code = write_version(tmp_path / "partial", commits[0], tmp_path / "v")
     assert "def one" in (code / "app.py").read_text() and (code / "old.py").exists()
+
+
+# ── Questions and what counts as right ──
+
+def test_form_text_is_removed_and_the_title_stays():
+    form = ("\n\n### Checklist\n- [x] I searched\nDO NOT REMOVE OR SKIP THE ISSUE TEMPLATE\n"
+            "<!-- hidden\nnote -->\n")
+    texts = clean_texts([f"Title {i}{form}Real report {i}" for i in range(3)])
+    assert texts == [f"Title {i} Real report {i}" for i in range(3)]
+
+
+def test_a_line_in_two_questions_stays_and_text_ends_at_500():
+    assert clean_texts(["A\nsame", "B\nsame"]) == ["A same", "B same"]
+    assert len(clean_texts(["T\n" + "word " * 300])[0]) == 500
+
+
+def test_a_line_repeated_inside_one_question_stays():
+    assert clean_texts(["A\nx\nx\nx"]) == ["A x x x"]
+
+
+def test_the_same_title_three_times_stays():
+    assert clean_texts(["Crash", "Crash", "Crash"]) == ["Crash"] * 3
+
+
+def test_locbench_rows_become_questions(tmp_path):
+    row = {"repo": "dask/dask", "instance_id": "dask__dask-1", "base_commit": "abc", "created_at": 5,
+           "problem_statement": "Title\r\n\r\nReport",
+           "edit_functions": ["dask/a.py:A.run", "dask/a.py:help", "dask/b.py:go"]}
+    file = tmp_path / "locbench.json"
+    file.write_text(json.dumps([row, {**row, "repo": "other/project"}]))
+    question, = [q for q in load_questions(file) if q.repo == "dask/dask"]
+    assert (question.id, question.commit, question.text) == ("dask__dask-1", "abc", "Title Report")
+    assert question.files == ["dask/a.py", "dask/b.py"] and len(question.functions) == 3
+
+
+def test_right_means_every_changed_file():
+    assert all_found(["b.py", "x\\a.py"], ["x/a.py", "b.py"])
+    assert not all_found(["b.py"], ["x/a.py", "b.py"])
+    assert not all_found(["b.py"], [])
+
+
+@pytest.mark.parametrize("better, worse, p", [
+    (4, 0, .125), (6, 0, .03125), (15, 5, .0414), (5, 15, .0414), (3, 3, 1), (0, 0, 1)])
+def test_sign_test(better, worse, p):
+    assert sign_test(better, worse) == pytest.approx(p, abs=1e-4)
