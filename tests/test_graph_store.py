@@ -157,6 +157,20 @@ def test_a_damaged_graph_asks_to_load_again_and_loading_repairs_it(folder):
             assert store.find("go")
 
 
+def test_damaged_counts_ask_to_load_again(folder):
+    file = folder / "graph.sqlite"
+    db = sqlite3.connect(file)
+    (page,), (size,) = (db.execute(sql).fetchone() for sql in (
+        "SELECT rootpage FROM sqlite_master WHERE name = 'info'", "PRAGMA page_size"))
+    db.close()
+    whole = file.read_bytes()
+    file.write_bytes(whole[:(page - 1) * size] + bytes(size) + whole[page * size:])
+    with GraphStore(folder) as store:
+        assert store.find("go")
+        with pytest.raises(GraphNotLoaded, match="Load it again"):
+            store.get_graph_stats()
+
+
 def test_two_repos_do_not_share_a_graph(tmp_path):
     _load(tmp_path / "one")
     with pytest.raises(GraphNotLoaded):

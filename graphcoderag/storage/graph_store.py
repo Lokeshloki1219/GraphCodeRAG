@@ -208,12 +208,12 @@ class GraphStore:
     def get_graph_stats(self) -> Dict[str, Any]:
         """Node and link counts by type, and the counts saved when the repo was loaded."""
         def count(sql):
-            return dict(self._db.execute(sql).fetchall())
+            return dict(tuple(row.values()) for row in self._rows(sql, ()))
         types = count("SELECT chunk_type, count(*) FROM node GROUP BY chunk_type")
         kinds = count("SELECT kind, count(*) FROM link GROUP BY kind")
         nodes = {f"nodes_{t.title()}": types.get(t, 0) for t in ("function", "class", "module")}
-        nodes["nodes_ExternalModule"] = self._db.execute(
-            "SELECT count(DISTINCT dst) FROM link WHERE dst LIKE 'outside:%'").fetchone()[0]
+        nodes["nodes_ExternalModule"] = self._rows(
+            "SELECT count(DISTINCT dst) AS n FROM link WHERE dst LIKE 'outside:%'", ())[0]["n"]
         links = {f"edges_{kind}": kinds.get(kind, 0) for kind in LINK_KINDS}
         return {**nodes, **links, "total_nodes": sum(nodes.values()), "total_edges": sum(links.values()),
                 "counts": count("SELECT key, value FROM info")}

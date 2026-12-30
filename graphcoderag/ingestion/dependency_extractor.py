@@ -37,6 +37,9 @@ PATTERNS = ("pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern
 SCOPES = ("function_definition", "lambda", "list_comprehension", "set_comprehension",
           "dictionary_comprehension", "generator_expression")
 
+# Types that take plain text -> the first argument that can be text: Annotated[str, "the name"]
+PLAIN_ARGUMENTS = {"Literal": 0, "Annotated": 1}
+
 
 def _bound(node) -> list:
     """The identifiers that this node itself gives a value: assignment targets and parameters."""
@@ -108,13 +111,21 @@ def extract_references(tree, source_code: str, file: str) -> List[Reference]:
             continue
 
         elif node.type == "type" and node.id not in hints:
-            is_literal, parts = "Literal" in text(node), [node]
+            parts, plain = [node], set()  # plain: ids of nodes whose strings are not type hints
             while parts:  # quoted type hints
                 part = parts.pop()
                 parts.extend(part.children)
                 hints.add(part.id)
-                if part.type == "string_content" and not is_literal:
-                    for name in re.findall(r"[^\W\d][\w.]*", text(part)):
+                if part.type in ("generic_type", "subscript"):
+                    first = PLAIN_ARGUMENTS.get(text(part).partition("[")[0].split(".")[-1].strip())
+                    arguments = [a for n in part.named_children[1:]
+                                 for a in (n.named_children if n.type == "type_parameter" else [n])]
+                    plain.update(a.id for a in arguments[first:] if first is not None)
+                if part.type == "call" or part.id in plain:
+                    plain.update(child.id for child in part.children)
+                elif part.type == "string_content":
+                    quoted = re.sub(r"(['\"]).*?\1", "", text(part))  # "Literal['a']"
+                    for name in re.findall(r"[^\W\d][\w.]*", quoted):
                         use(name, line, local)
 
         elif node.type == "class_definition":

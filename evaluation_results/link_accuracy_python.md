@@ -29,6 +29,12 @@ References are new: names used without a call, such as type hints, `isinstance` 
   within 3 steps to 228.
 - Search does not follow references. The links it follows are the same as before.
 
+A second independent review compared the references of 27 installed packages with Python's own
+parser, and read 100 more links from 13 of them: all 100 were right. Comparing whole packages did
+find one kind of wrong link: words of the descriptions in `Annotated[str, Doc("...")]` were taken
+for type names. That gave 36 wrong references in FastAPI and Typer, and none in Click and pytest.
+They are gone.
+
 ## Changes after the review
 
 An independent review found gaps in the rules after the two samples below were read. This was
@@ -65,8 +71,11 @@ None breaks the rules. What they are:
 ## Known limits
 
 - A reference through a variable is not found: `x = Context`, then `x`.
-- Quoted type hints are read, except next to `Literal`.
-- A local variable or parameter that reuses the name of a function in the file links to that function.
+- Quoted type hints are read, except the text inside `Literal` and the descriptions in `Annotated`.
+- A call or decorator through a local variable or parameter that reuses the name of a function in
+  the file links to that function. References do not, except for a few rare forms, such as a name
+  given a value in a class body.
+- `self.name` links to the member of the base class even if the class gives `name` another value in its body.
 - With several base classes, the first one is searched to its end before the next. Python can choose differently when both share a base class.
 - A call links to the method of the declared class, not to subclasses that override it.
 - Calls through variables without a declared type are not linked.
