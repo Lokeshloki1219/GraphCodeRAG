@@ -1,8 +1,15 @@
 """Tests for search by meaning, words and past changes. Fast and offline."""
+import re
+from pathlib import Path
+
+import numpy as np
 import pytest
 
 from graphcoderag.ingestion.pipeline import parse_repository
+from graphcoderag.retrieval.mix_retriever import MixRetriever
+from graphcoderag.storage import faiss_store
 from graphcoderag.storage.clue_store import CluesNotLoaded, ClueStore, clear_clues, split_words, write_clues
+from graphcoderag.storage.faiss_store import FaissVectorStore
 
 pytestmark = pytest.mark.usefixtures("sandbox")
 
@@ -81,3 +88,99 @@ def test_a_missing_or_damaged_file_says_load_again(tmp_path):
     clear_clues(tmp_path)  # nothing there is fine
     with pytest.raises(CluesNotLoaded, match="Load it again."):
         ClueStore(tmp_path)
+
+
+# ── The mix ──
+
+@pytest.fixture
+def load_mix(tmp_path, monkeypatch):
+    """Loads files and opens their search. The last "like 0.N" in a text is its similarity to every question."""
+    def embed(texts, **_):
+        rows = np.zeros((len(texts), 768), dtype=np.float32)
+        for row, text in zip(rows, texts):
+            row[0] = float((["0"] + re.findall(r"like ([01]\.\d+)", text))[-1])
+            row[1] = np.sqrt(1 - row[0] ** 2)
+        return rows
+    monkeypatch.setattr(faiss_store, "embed_texts", embed)
+    monkeypatch.setattr(faiss_store, "embed_query", lambda _: embed(["like 1.0"]))
+    opened = []
+
+    def load(files, commits=()):
+        for search in opened:
+            search.close()  # Windows cannot replace a file that is open
+        chunks, store = _chunks(tmp_path, files), FaissVectorStore("mix")
+        store.replace(chunks)
+        write_clues(store.index_dir, chunks, commits)
+        opened.append(MixRetriever("mix"))
+        return opened[-1]
+    yield load
+    for search in opened:
+        search.close()
+
+
+def _function(name, like, more=""):
+    return f'def {name}():\n    "like {like}"\n{more}    pass\n\n'
+
+
+def _found(answer):
+    return [Path(r.file_path).as_posix() for r in answer.results]
+
+
+TEN = {f"m{i}.py": _function(f"f{i}", round(.5 - i / 100, 2)) for i in range(10)}
+
+
+def test_five_best_then_one_from_each_new_file(load_mix):
+    crowd = "".join(_function(f"c{i}", round(.99 - i / 100, 2)) for i in range(9))
+    mix = load_mix({"a.py": crowd, **TEN})
+    assert _found(mix.retrieve("zzz")) == ["a.py"] * 5 + [f"m{i}.py" for i in range(5)]
+    assert _found(mix.retrieve("zzz", top_k=3)) == ["a.py", "a.py", "m0.py"]
+
+
+def test_the_best_remaining_pieces_fill_up(load_mix):
+    crowd = "".join(_function(f"c{i}", round(.99 - i / 100, 2)) for i in range(12))
+    answer = load_mix({"a.py": crowd, "b.py": _function("other", .5)}).retrieve("zzz")
+    assert [r.name for r in answer.results] == [f"c{i}" for i in range(5)] + ["other"] + [f"c{i}" for i in range(5, 9)]
+
+
+def test_the_clues_have_equal_weight(load_mix):
+    files = {**TEN, "m3.py": _function("wanted", .99)}
+    mix = load_mix(files, [("fix wanted", ["m3.py"])] + OTHER)
+    best = mix.retrieve("wanted").results[0]
+    assert best.name == "wanted" and best.score == pytest.approx(3 / 61)
+    assert mix.retrieve("wanted", use_past=False).results[0].score == pytest.approx(2 / 61)
+
+
+def test_a_large_function_is_found_once_by_its_best_part(load_mix):
+    large = _function("large", .1, "    x = 1\n" * 200 + '    y = "like 0.99"\n')
+    names = [r.name for r in load_mix({"big.py": large, **TEN}).retrieve("zzz").results]
+    assert names[0] == "large" and len(set(names)) == 10 and not any("Part" in n for n in names)
+
+
+def test_equal_scores_are_ordered_by_file_and_line(load_mix):
+    load_mix({f"{n}.py": _function("one", .5) + _function("two", .5) for n in "cab"}).close()
+    for _ in range(2):  # a new start each time
+        with MixRetriever("mix") as mix:
+            results = mix.retrieve("zzz").results
+        assert [(r.file_path, r.name) for r in results] == [(f"{f}.py", n) for f in "abc" for n in ("one", "two")]
+
+
+def test_sure_when_all_clues_agree_on_the_first_file(load_mix):
+    files = {**TEN, "m0.py": _function("wanted", .99)}
+    agree, differ = [("fix wanted", ["m0.py"])], [("fix wanted", [f"m{i}.py"]) for i in (1, 2, 3)]
+    two_clues = load_mix(files)
+    assert two_clues.retrieve("wanted").sure is True
+    assert two_clues.retrieve("what is it").sure is False  # no words to compare
+    assert load_mix(files, agree + OTHER).retrieve("wanted").sure is True
+    mix = load_mix(files, differ + OTHER)
+    assert mix.retrieve("wanted").sure is False and mix.retrieve("wanted", use_past=False).sure is True
+
+
+def test_no_label_in_a_small_project(load_mix):
+    assert load_mix(dict(list(TEN.items())[:9])).retrieve("f1").sure is None
+
+
+def test_an_index_from_before_the_upgrade_must_be_loaded_again(load_mix):
+    load_mix(TEN).close()
+    clear_clues(FaissVectorStore("mix").index_dir)
+    with pytest.raises(CluesNotLoaded, match="Load it again."):
+        MixRetriever("mix")
