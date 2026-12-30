@@ -1,6 +1,6 @@
 # GraphCodeRAG upgrade, part 5: search that finds all the files (version 2)
 
-Date: 2026-12-30. Status: waiting for approval. Builds on part 4 (the MCP server).
+Date: 2026-12-30. Status: approved on 2026-12-30. Builds on part 4 (the MCP server).
 
 ## 1. Why
 
