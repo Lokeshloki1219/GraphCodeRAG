@@ -77,7 +77,8 @@ def _start(out: Path) -> set:
         out.write_text(head + "\n", encoding="utf-8")
     text = out.read_text(encoding="utf-8")
     if text.split("\n")[0] != head:
-        sys.exit(f"{out} holds results of other code or another model. Choose another file with --out.")
+        sys.exit(f"{out} holds results of other code or another model. Choose another file with --out. "
+                 "After a change to the search, the exam may not be taken again.")
     if not text.endswith("\n"):
         with open(out, "a", encoding="utf-8") as file:
             file.write("\n")
@@ -134,6 +135,9 @@ def run(questions: List[Question], repos: Dict[str, Path], out: Path) -> None:
                             found["no_past"] = search.retrieve(question.text, TOP, use_past=False).results
                             found["mix"], sure = search.retrieve(question.text, TOP)
                             past = search.clues.has_past
+                    empty = [METHODS[method] for method in METHODS if not found[method]]
+                    if empty:  # a damaged index is only logged
+                        raise RuntimeError(f"Search found nothing: {', '.join(empty)}")
                     row.update(
                         commit=question.commit,
                         wanted={"files": question.files, "functions": question.functions},
@@ -320,7 +324,8 @@ def main(argv: List[str] = None) -> None:
             sys.exit("A benchmark is already running. Two at once would search each other's versions.")
         run(questions, {q.repo: _repo_folder(q.repo) for q in questions}, out)
     if out.exists():
-        text = report(read_rows(out), EXAM if args.exam else PRACTICE, practice=not args.exam)
+        rows = [row for row in read_rows(out) if (row["repo"] in HELD_BACK) == args.exam]
+        text = report(rows, EXAM if args.exam else PRACTICE, practice=not args.exam)
         print(f"\n{text}\n\nSaved in {out}")
 
 

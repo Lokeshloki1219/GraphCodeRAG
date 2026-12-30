@@ -330,6 +330,12 @@ def test_a_failed_history_is_not_a_result(project, tmp_path, monkeypatch):
     assert "git broken" in _run(project, tmp_path / "r.jsonl", _question(1, project[1][0]))["q1"].get("error", "")
 
 
+def test_a_search_that_finds_nothing_is_not_a_result(project, tmp_path, monkeypatch):
+    # A damaged index is only logged, and every method finds nothing in it
+    monkeypatch.setattr(faiss_store.FaissVectorStore, "search", lambda *_, **__: [])
+    assert "found nothing" in _run(project, tmp_path / "r.jsonl", _question(1, project[1][0]))["q1"].get("error", "")
+
+
 def test_two_runs_at_once_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmark, "run", lambda *_: pytest.fail("ran beside another"))
     with socket.socket() as other:
@@ -376,6 +382,7 @@ def test_results_of_other_code_are_not_mixed(project, tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as stopped:
         _run(project, out, _question(2, project[1][1]))
     assert str(out) in str(stopped.value) and "--out" in str(stopped.value)
+    assert "exam may not be taken again" in str(stopped.value)
 
 
 def test_no_question_text_in_the_results(project, tmp_path):
@@ -486,6 +493,15 @@ def test_held_back_projects_are_only_searched_in_the_exam(chosen):
     for options in (["--repos", "keras"], ["--repos", "click,keras"], ["--exam", "--repos", "keras"]):
         with pytest.raises(SystemExit, match="held back"):
             chosen(*options)
+
+
+def test_practice_results_never_count_in_the_exam(chosen, tmp_path, capsys):
+    rows = _rows(6, 0, 10)
+    (tmp_path / "r.jsonl").write_text("\n".join(["{}", *map(json.dumps, rows)]), encoding="utf-8")
+    chosen("--exam")
+    assert "No answer yet: 0 of 64" in capsys.readouterr().out
+    chosen()
+    assert "16 of 84" in capsys.readouterr().out
 
 
 # ── Downloading Loc-Bench ──
