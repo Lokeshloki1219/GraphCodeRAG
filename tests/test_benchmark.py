@@ -16,6 +16,7 @@ from graphcoderag.evaluation import benchmark
 from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
 from graphcoderag.evaluation.questions import Question, clean_texts, load_questions
+from graphcoderag.ingestion.history import read_history
 from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 from graphcoderag.storage import embedding, faiss_store
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
@@ -113,6 +114,44 @@ def test_a_partial_copy_gets_its_files(history, tmp_path):
     git(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", repo.as_uri(), "partial")
     code = write_version(tmp_path / "partial", commits[0], tmp_path / "v")
     assert "def one" in (code / "app.py").read_text() and (code / "old.py").exists()
+
+
+# ── Past changes ──
+
+def test_past_changes_come_newest_first_with_their_python_files(history):
+    repo, (first, second, _) = history
+    before = _state(repo)
+    assert read_history(repo) == [("third", ["old.py"]), ("second", ["app.py"]), ("first", ["app.py", "old.py"])]
+    assert read_history(repo, second) == [("second", ["app.py"]), ("first", ["app.py", "old.py"])]  # nothing later
+    assert _state(repo) == before
+
+
+def test_past_changes_of_a_subfolder(tmp_path):
+    repo = _new_repo(tmp_path / "repo")
+    _commit(repo, "inside", {"src/pkg/a.py": "a = 1\n", "b.py": "b = 1\n"})
+    _commit(repo, "outside", {"b.py": "b = 2\n"})
+    assert read_history(repo / "src") == [("inside", ["pkg/a.py"])]
+
+
+def test_past_changes_in_any_alphabet_are_read_and_cut(tmp_path):
+    repo = _new_repo(tmp_path / "repo")
+    _commit(repo, "Исправить ошибку 🐛 " + "x" * 2000, {"é.py": "a = 1\n"})
+    ((message, files),) = read_history(repo)
+    assert message.startswith("Исправить ошибку 🐛") and len(message) == 1000 and files == ["é.py"]
+
+
+def test_merges_are_not_past_changes_but_what_they_join_is(package):
+    git(package, "checkout", "-q", "-b", "side")
+    _commit(package, "On the side", {"pkg/one.py": "a = 1\n"})
+    git(package, "checkout", "-q", "main")
+    git(package, "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+        "merge", "-q", "--no-ff", "-m", "Join", "side")
+    assert sorted(message for message, _ in read_history(package)) == ["On the side", "start"]
+
+
+def test_no_past_changes_without_a_git_repo(tmp_path):
+    with pytest.raises(subprocess.CalledProcessError):
+        read_history(tmp_path)
 
 
 # ── Questions and what counts as right ──
