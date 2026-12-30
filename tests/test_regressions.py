@@ -418,12 +418,10 @@ def test_a_failed_ingest_leaves_no_older_graph(ingested, monkeypatch):
 
 def test_status_and_graph_view_use_the_active_repos_graph(ingested):
     assert api.get_stats()["graph"] is True
-    inside = api.get_map("app.py")
-    ids = {n["name"]: n["id"] for n in inside["nodes"]}
-    assert {"source": ids["Runner.run"], "target": ids["Runner.help"], "kind": "CALLS", "n": 1} in inside["links"]
+    assert {"source": "Runner.run", "target": "Runner.help", "type": "CALLS"} in api.get_graph()["edges"]
     _graph(ingested[0], create=True).clear()
     assert api.get_stats()["graph"] is False
-    assert api.get_map()["graph"] is False
+    assert api.get_graph() == {"nodes": [], "edges": []}
 
 
 def test_a_damaged_graph_does_not_stop_search_or_loading(ingested):
@@ -468,7 +466,7 @@ def test_file_viewer_stays_inside_the_active_repo(ingested, tmp_path):
 
 
 def test_files_and_nodes_come_from_the_active_workspace(ingested):
-    assert [f["id"] for f in api.get_map()["nodes"]] == ["app.py"]
+    assert [f["path"] for f in api.get_files()["files"]] == ["app.py"]
     node = api.get_graph_node("Runner.run")
     assert "self.help()" in node["source_code"] and node["line_start"] == 7
 
