@@ -15,7 +15,7 @@ Usage:
 """
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import List
 from urllib.parse import quote
 from graphcoderag.config import EXCLUDED_DIRS, EXCLUDED_FILES, INCLUDE_TEST_FILES, REPOS_DIR
@@ -34,6 +34,17 @@ def clone_dir(repo_url: str, branch: str = "") -> Path:
     """Folder for a clone. Owner and branch are in the name so two repos never share one."""
     parts = repo_url.rstrip("/").removesuffix(".git").split("/")[-2:]
     return REPOS_DIR / "__".join(quote(p, safe="") for p in [*parts, branch or "default"])
+
+
+def is_code_file(rel_path) -> bool:
+    """Whether a file at this path inside a repo is loaded: a supported language, not excluded, not a test."""
+    path = PurePath(rel_path)
+    language = language_of(path.name)
+    if not language or path.name in EXCLUDED_FILES:
+        return False
+    if any(part in EXCLUDED_DIRS or part.endswith(".egg-info") for part in path.parts):
+        return False
+    return INCLUDE_TEST_FILES or not any(fnmatchcase(path.name, p) for p in language.test_files)
 
 
 def scan_repository(repo_path: str) -> List[FileInfo]:
@@ -59,21 +70,8 @@ def scan_repository(repo_path: str) -> List[FileInfo]:
     files: List[FileInfo] = []
 
     for path in repo.rglob("*"):
-        language = language_of(path.name)
-        if not language or not path.is_file():
-            continue
-
-        # Skip excluded directories (inside the repo only, not in the path above it)
-        if any(part in EXCLUDED_DIRS or part.endswith(".egg-info")
-               for part in path.relative_to(repo).parts):
-            continue
-
-        # Skip excluded files
-        if path.name in EXCLUDED_FILES:
-            continue
-
-        # Optionally skip test files
-        if not INCLUDE_TEST_FILES and any(fnmatchcase(path.name, p) for p in language.test_files):
+        # Only the path inside the repo decides, not the folders above it
+        if not is_code_file(path.relative_to(repo)) or not path.is_file():
             continue
 
         files.append(FileInfo(
