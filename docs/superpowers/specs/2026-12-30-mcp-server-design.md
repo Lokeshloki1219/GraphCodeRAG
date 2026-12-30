@@ -1,6 +1,7 @@
 # GraphCodeRAG upgrade, part 4: a connector for AI coding tools (MCP)
 
-Date: 2026-12-30. Status: waiting for approval. Nothing is built or installed yet.
+Date: 2026-12-30. Status: approved. Built with
+[this plan](../plans/2026-12-30-mcp-server.md).
 
 ## 1. Why
 
@@ -75,8 +76,10 @@ called by
 - `name` works as on the command line: `echo`, `Context.invoke` or `utils.py:echo`. If several
   definitions match, the tool lists them so that the AI can choose one.
 - **Long answers.** Search shows at most the first 1,500 characters of each piece and says how much
-  is left out. Impact names the nearest 100 places and gives the full count for each step. This keeps
+  is left out. Callers and impact name at most 100 places and say how many more there are. This keeps
   answers under Claude Code's warning level of 10,000 tokens.
+- **What a list leaves out.** Test files are never loaded, and impact follows uses up to 3 steps. Both
+  answers say so.
 - The three question tools are marked as read-only, so an AI tool may allow them without asking.
   `load_repository` is not, because it writes an index.
 - Errors say what to do next, in the words of these tools: "load it with `load_repository`", not
@@ -118,14 +121,15 @@ server only loads folders inside an allowed one:
 2. otherwise the project that is open in Claude Code;
 3. otherwise none, and the error explains how to name one.
 
-The real path is checked, so `..` and links do not get around it. Repos that the user loaded before,
+The real path of the folder and of every file in it is checked, so `..` and links do not get around it. Repos that the user loaded before,
 also from the command line, can always be asked about.
 
 ## 9. Changes to existing code
 
 - `run_query.py`: the step that turns a name into one definition becomes a function that the server
   can use too. What the command line prints does not change.
-- `run_ingestion.py`: no change in behaviour. The server keeps its printed text away from standard
+- `run_ingestion.py`: returns everything it parsed, not only the pieces, so that the server can name the
+  files that could not be read. What it prints does not change. The server keeps its printed text away from standard
   output and turns its "exit" on a failure into an error message.
 - `requirements.txt`: `mcp>=2.3,<3`.
 
