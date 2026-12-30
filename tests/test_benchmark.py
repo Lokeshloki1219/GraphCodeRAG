@@ -257,3 +257,41 @@ def test_only_the_first_ten_pieces_count():
     row = _rows(0, 0, 1)[0]
     row["found"]["B_hybrid"] = [["b.py", "g"]] * 10 + [["a.py", "f"]]
     assert "(0 better, 1 worse" in benchmark.report([row], total=1)
+
+
+# ── Downloading Loc-Bench ──
+
+def test_an_interrupted_clone_is_not_used(project, tmp_path, monkeypatch):
+    monkeypatch.setattr(benchmark, "FOLDER", tmp_path / "benchmark")
+    monkeypatch.setattr(benchmark, "GITHUB", tmp_path.as_uri() + "/")
+    monkeypatch.setattr(benchmark, "LOCBENCH_REPOS", ["project"])
+    leftover = tmp_path / "benchmark" / "repos" / "project.tmp"
+    leftover.mkdir(parents=True)
+    (leftover / "half").write_text("x")
+    folder = benchmark.clone("project")
+    assert folder.name == "project" and not leftover.exists() and not (folder / "half").exists()
+    assert (write_version(folder, project[1][0], tmp_path / "v") / "gone.py").exists()
+
+    monkeypatch.setattr(benchmark, "git", lambda *_, **__: pytest.fail("cloned twice"))
+    assert benchmark.clone("project") == folder
+
+
+def test_a_version_outside_the_clone_is_fetched(project, tmp_path):
+    repo, _ = project
+    git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(tmp_path, "clone", "-q", repo.as_uri(), "copy")
+    later = _commit(repo, "later", {"later.py": LINKED.format("later")})
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    benchmark.fetch_missing(tmp_path / "copy", [later])
+    assert (write_version(tmp_path / "copy", later, tmp_path / "v") / "later.py").exists()
+
+
+def test_download_says_what_and_how_much_first(monkeypatch, capsys, tmp_path):
+    shown = []
+    monkeypatch.setattr(benchmark, "LOCBENCH", tmp_path / "locbench.json")
+    monkeypatch.setattr(benchmark, "_locbench_rows", lambda: shown.append(capsys.readouterr().out) or [])
+    with pytest.raises(SystemExit, match="118"):  # not the questions the benchmark was made for
+        benchmark.main(["--download"])
+    for word in ("GitHub", "Hugging Face", "620 MB", "benchmark"):
+        assert word in shown[0]
+    assert not (tmp_path / "locbench.json").exists()

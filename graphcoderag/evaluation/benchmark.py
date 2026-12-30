@@ -3,23 +3,27 @@ Does the code graph help search? 148 real questions, each searched in the versio
 
     python -m graphcoderag.evaluation.benchmark                      all questions that are here
     python -m graphcoderag.evaluation.benchmark --repos click,pytest
+    python -m graphcoderag.evaluation.benchmark --download       Loc-Bench: 118 of the 148 questions
 
 A stopped run continues where it was. The full run takes more than an hour on a graphics card.
 """
 import argparse
 import hashlib
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List
 
 from graphcoderag.config import DATA_DIR, PROJECT_ROOT, REPOS_DIR, SFR_EMBEDDING_MODEL
-from graphcoderag.evaluation.git_versions import write_version
+from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
-from graphcoderag.evaluation.questions import LOCBENCH_REPOS, TOTAL, Question, load_questions
+from graphcoderag.evaluation.questions import LOCBENCH, LOCBENCH_REPOS, TOTAL, Question, load_questions
 from graphcoderag.evaluation.swebench_runner_v2 import (
     ensure_ast_ingested, ensure_baseline_ingested, retrieve_all_pipelines)
 
@@ -27,6 +31,9 @@ FOLDER = DATA_DIR / "benchmark"
 METHODS = {"A": "plain text", "B_vec": "code only", "B_hybrid": "with graph"}
 TOP = 10  # pieces of code
 LIMIT = 0.05
+GITHUB = "https://github.com/"
+ROWS = ("https://datasets-server.huggingface.co/rows?dataset=czlll/Loc-Bench_V1"
+        "&config=default&split=test&length=100&offset=")
 
 
 def _code_id() -> str:
@@ -155,12 +162,70 @@ def _repo_folder(repo: str) -> Path:
     return FOLDER / "repos" / repo.replace("/", "__") if repo in LOCBENCH_REPOS else REPOS_DIR / repo
 
 
+def _locbench_rows() -> List[dict]:
+    rows, total = [], 1
+    while len(rows) < total:
+        with urllib.request.urlopen(ROWS + str(len(rows)), timeout=60) as answer:
+            page = json.load(answer)
+        total = page["num_rows_total"]
+        if not page["rows"]:
+            break
+        rows += [row["row"] for row in page["rows"]]
+    return rows
+
+
+def clone(repo: str) -> Path:
+    """The history of a GitHub repo, without the files: git fetches those per version. Kept once it is there."""
+    target = _repo_folder(repo)
+    if not target.exists():
+        # Renamed at the end, so that a stopped download is never taken for a complete one
+        unfinished = target.with_name(target.name + ".tmp")
+        if unfinished.exists():
+            # git marks its files read-only, which stops rmtree on Windows
+            shutil.rmtree(unfinished, onerror=lambda remove, path, _: (Path(path).chmod(0o700), remove(path)))
+        unfinished.parent.mkdir(parents=True, exist_ok=True)
+        git(unfinished.parent, "clone", "-q", "--filter=blob:none", "--no-checkout", GITHUB + repo, unfinished.name)
+        unfinished.rename(target)
+    return target
+
+
+def fetch_missing(folder: Path, commits: List[str]) -> None:
+    """Get versions that are on no branch any more."""
+    have = set(git(folder, "rev-list", "--all").split())
+    for commit in commits:
+        if commit not in have:
+            git(folder, "fetch", "-q", "origin", commit)
+
+
+def download() -> None:
+    """Loc-Bench's questions and the history of its projects."""
+    print("Downloading the questions from Hugging Face (3 MB) and the history of "
+          f"{len(LOCBENCH_REPOS)} projects from GitHub (at most 620 MB) into {FOLDER}", flush=True)
+    if not LOCBENCH.exists():
+        rows = _locbench_rows()
+        chosen = sum(row["repo"] in LOCBENCH_REPOS for row in rows)
+        if chosen != 118:
+            sys.exit(f"Loc-Bench has changed: {chosen} questions fit instead of 118. Nothing was saved.")
+        LOCBENCH.parent.mkdir(parents=True, exist_ok=True)
+        LOCBENCH.write_text(json.dumps(rows), encoding="utf-8")
+    questions = load_questions()
+    for repo in LOCBENCH_REPOS:
+        print(f"  {repo}", flush=True)
+        try:
+            fetch_missing(clone(repo), [q.commit for q in questions if q.repo == repo])
+        except subprocess.CalledProcessError as error:
+            sys.exit(f"git could not download {repo}: {error.stderr}")
+
+
 def main(argv: List[str] = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repos", default="", help="Only these, such as click,pytest,sqlglot")
     parser.add_argument("--out", type=Path, default=FOLDER / "results.jsonl", help="Results file")
     parser.add_argument("--cpu", action="store_true", help="Run without a graphics card (many hours)")
+    parser.add_argument("--download", action="store_true", help="Get Loc-Bench first: at most 620 MB")
     args = parser.parse_args(argv)
+    if args.download:
+        return download()
 
     import torch
     if not args.cpu and not torch.cuda.is_available():
