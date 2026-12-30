@@ -73,6 +73,8 @@ python -m venv venv
 
 # 3. Install dependencies
 pip install -r requirements.txt
+# Optional, with an NVIDIA graphics card: embeds code several times faster (1.9 GB download)
+pip install --no-deps "torch==2.11.0+cu130" --index-url https://download.pytorch.org/whl/cu130
 
 # 4. Configure environment
 # Copy .env.example to .env and fill in your settings
