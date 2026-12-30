@@ -15,7 +15,7 @@ import run_selftest
 from graphcoderag.evaluation import benchmark
 from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
-from graphcoderag.evaluation.questions import Question, clean_texts, load_questions
+from graphcoderag.evaluation.questions import HELD_BACK, Question, clean_texts, load_questions
 from graphcoderag.ingestion.history import read_history
 from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 from graphcoderag.storage import embedding, faiss_store
@@ -310,6 +310,26 @@ def test_a_failed_version_leaves_nothing_for_the_next(project, tmp_path, monkeyp
     assert {path for path, _ in rows["q2"]["found"]["A"]} == {"app.py"}
 
 
+def test_only_changes_before_the_question_are_used(project, tmp_path, monkeypatch):
+    first, last = project[1]
+    given, load = [], benchmark.ensure_ast_ingested
+
+    def watched(key, path, commits):
+        given.append([message for message, _ in commits])
+        return load(key, path, commits)
+    monkeypatch.setattr(benchmark, "ensure_ast_ingested", watched)
+    rows = _run(project, tmp_path / "r.jsonl", _question(1, first), _question(2, last))
+    assert given == [["one"], ["two", "one"]]
+    assert rows["q1"]["past"] is False and "sure" in rows["q1"] and rows["q1"]["found"]["mix"]
+
+
+def test_a_failed_history_is_not_a_result(project, tmp_path, monkeypatch):
+    def fail(*_):
+        raise RuntimeError("git broken")
+    monkeypatch.setattr(benchmark, "read_history", fail)
+    assert "git broken" in _run(project, tmp_path / "r.jsonl", _question(1, project[1][0]))["q1"].get("error", "")
+
+
 def test_two_runs_at_once_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmark, "run", lambda *_: pytest.fail("ran beside another"))
     with socket.socket() as other:
@@ -376,19 +396,20 @@ def test_without_a_graphics_card_it_stops(monkeypatch, tmp_path):
     assert ran
 
 
-def _rows(only_graph, only_code, both, failed=0):
+def _rows(only_mix, only_graph, both, failed=0):
     right, wrong = [["a.py", "f"]], [["b.py", "g"]]
-    kinds = [(wrong, right)] * only_graph + [(right, wrong)] * only_code + [(right, right)] * both
+    kinds = [(wrong, right)] * only_mix + [(right, wrong)] * only_graph + [(right, right)] * both
     rows = [{"id": f"q{i}", "repo": "project", "commit": "", "wanted": {"files": ["a.py"], "functions": ["a.py:f"]},
-             "found": {"A": wrong, "B_vec": code, "B_hybrid": graph}} for i, (code, graph) in enumerate(kinds)]
+             "found": {**dict.fromkeys(benchmark.METHODS, wrong), "B_hybrid": graph, "mix": mix},
+             "sure": True, "past": True} for i, (graph, mix) in enumerate(kinds)]
     return rows + [{"id": f"broken{i}", "repo": "project", "error": "git"} for i in range(failed)]
 
 
 def test_the_answer_comes_only_from_a_complete_run():
     text = benchmark.report(_rows(6, 0, 10), total=16)
-    assert "clear difference: better with the graph (6 better, 0 worse, p = 0.031)" in text
+    assert "clear difference: better with the new mix (6 better, 0 worse, p = 0.031)" in text
     assert "no clear difference (4 better, 0 worse, p = 0.125)" in benchmark.report(_rows(4, 0, 10), total=14)
-    assert "clear difference: worse with the graph" in benchmark.report(_rows(0, 6, 10), total=16)
+    assert "clear difference: worse with the new mix" in benchmark.report(_rows(0, 6, 10), total=16)
     text = benchmark.report(_rows(6, 0, 10), total=148)
     assert "No answer yet: 16 of 148 questions" in text and "clear difference" not in text
 
@@ -405,18 +426,66 @@ def test_no_answer_when_many_questions_failed():
 
 def test_both_methods_get_the_same_number_of_pieces():
     row = _rows(0, 0, 1)[0]
-    row["found"]["B_vec"] = [["b.py", "g"]] * 8
-    row["found"]["B_hybrid"] = [["b.py", "g"]] * 8 + [["a.py", "f"]]
+    row["found"]["B_hybrid"] = [["b.py", "g"]] * 8
+    row["found"]["mix"] = [["b.py", "g"]] * 8 + [["a.py", "f"]]
     text = benchmark.report([row], total=1)
     assert "(0 better, 0 worse" in text and "1 question" in text and "fewer than 10 pieces" in text
-    row["found"]["B_hybrid"].insert(0, ["a.py", "f"])
+    row["found"]["mix"].insert(0, ["a.py", "f"])
     assert "(1 better, 0 worse" in benchmark.report([row], total=1)
 
 
 def test_only_the_first_ten_pieces_count():
     row = _rows(0, 0, 1)[0]
-    row["found"]["B_hybrid"] = [["b.py", "g"]] * 10 + [["a.py", "f"]]
+    row["found"]["mix"] = [["b.py", "g"]] * 10 + [["a.py", "f"]]
     assert "(0 better, 1 worse" in benchmark.report([row], total=1)
+
+
+def test_the_label_is_judged_in_the_exam_only():
+    rows, late = _rows(6, 0, 10), [["b.py", "g"], ["a.py", "f"]]  # found, but not in first place
+    for row in rows[:4]:
+        row["sure"], row["found"]["mix"] = False, late
+    text = benchmark.report(rows, total=16)
+    assert '"sure" was right 12 of 12 times (100%), "not sure" 0 of 4 (0%). The label stays.' in text
+    for row in rows[4:9]:
+        row["found"]["mix"] = late
+    text = benchmark.report(rows, total=16)
+    assert '"sure" was right 7 of 12 times (58%)' in text and "The label goes." in text
+    text = benchmark.report(rows, total=16, practice=True)
+    assert text.startswith("Practice") and "7 of 12" in text and "The label" not in text
+
+
+def test_a_label_that_is_always_the_same_goes():
+    assert "The label goes." in benchmark.report(_rows(6, 0, 10), total=16)
+
+
+def test_projects_without_past_changes_are_named():
+    rows = _rows(6, 0, 10)
+    rows[0]["past"] = False
+    assert "Searched without past changes: project (1)" in benchmark.report(rows, total=16)
+
+
+@pytest.fixture
+def chosen(monkeypatch, tmp_path):
+    """The projects a command would search, without searching them."""
+    monkeypatch.setattr(benchmark, "LOCK_PORT", 0)
+    monkeypatch.setattr(benchmark, "_repo_folder", lambda repo: tmp_path)
+    monkeypatch.setattr(benchmark, "load_questions", lambda: [
+        Question(repo, repo, "", 0, "", []) for repo in ["click", "python/mypy", *HELD_BACK]])
+    ran = []
+    monkeypatch.setattr(benchmark, "run", lambda questions, *_: ran.append({q.repo for q in questions}))
+
+    def command(*options):
+        benchmark.main(["--cpu", "--out", str(tmp_path / "r.jsonl"), *options])
+        return ran[-1]
+    return command
+
+
+def test_held_back_projects_are_only_searched_in_the_exam(chosen):
+    assert chosen() == {"click", "python/mypy"} and chosen("--repos", "mypy") == {"python/mypy"}
+    assert chosen("--exam") == set(HELD_BACK)
+    for options in (["--repos", "keras"], ["--repos", "click,keras"], ["--exam", "--repos", "keras"]):
+        with pytest.raises(SystemExit, match="held back"):
+            chosen(*options)
 
 
 # ── Downloading Loc-Bench ──

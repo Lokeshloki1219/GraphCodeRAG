@@ -1,11 +1,13 @@
 """
-Does the code graph help search? 148 real questions, each searched in the version its bug was found in.
+Does the new search (meaning, words and past changes) find more than search with the graph?
+148 real questions, each searched in the version its bug was found in.
 
-    python -m graphcoderag.evaluation.benchmark                      all questions that are here
+    python -m graphcoderag.evaluation.benchmark                      practice: 84 questions
     python -m graphcoderag.evaluation.benchmark --repos click,pytest
+    python -m graphcoderag.evaluation.benchmark --exam       the final test: the 64 questions held back
     python -m graphcoderag.evaluation.benchmark --download       Loc-Bench: 118 of the 148 questions
 
-A stopped run continues where it was. The full run takes more than an hour on a graphics card.
+A stopped run continues where it was. On a graphics card, practice takes about 1 hour and the exam about 2.
 Do not change anything in data/ between a stop and the next start.
 """
 import argparse
@@ -20,22 +22,27 @@ import sys
 import tempfile
 import time
 import urllib.request
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, List
 
 from graphcoderag.config import DATA_DIR, PROJECT_ROOT, REPOS_DIR, SFR_EMBEDDING_MODEL
 from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
-from graphcoderag.evaluation.questions import LOCBENCH, LOCBENCH_REPOS, TOTAL, Question, load_questions
+from graphcoderag.evaluation.questions import (
+    EXAM, HELD_BACK, LOCBENCH, LOCBENCH_REPOS, PRACTICE, Question, load_questions)
 from graphcoderag.evaluation.swebench_runner_v2 import (
     ensure_ast_ingested, ensure_baseline_ingested, retrieve_all_pipelines)
+from graphcoderag.ingestion.history import read_history
+from graphcoderag.retrieval.mix_retriever import MixRetriever
 
 FOLDER = DATA_DIR / "benchmark"
-METHODS = {"A": "plain text", "B_vec": "code only", "B_hybrid": "with graph"}
+METHODS = {"A": "plain text", "B_vec": "code only", "B_hybrid": "with graph",
+           "no_past": "no history", "mix": "new mix"}
 TOP = 10  # pieces of code
 LIMIT = 0.05
 MAY_FAIL = 0.05  # of the questions
+SURE, APART = 0.70, 0.15  # the label stays if "sure" is right this often, and this much more often than "not sure"
 LOCK_PORT = 48148
 GITHUB = "https://github.com/"
 ROWS = ("https://datasets-server.huggingface.co/rows?dataset=czlll/Loc-Bench_V1"
@@ -113,18 +120,25 @@ def run(questions: List[Question], repos: Dict[str, Path], out: Path) -> None:
                         loaded = None
                         code = write_version(
                             repos[repo], question.commit, Path(folder) / str(tries)) if question.commit else repos[repo]
-                        columns = ensure_baseline_ingested(key, str(code)), ensure_ast_ingested(key, str(code))
+                        commits = read_history(repos[repo], question.commit or "HEAD")
+                        columns = (ensure_baseline_ingested(key, str(code)),
+                                   ensure_ast_ingested(key, str(code), commits))
                         loaded = question.commit
                     missing = [f for f in question.files if not (Path(code) / f).is_file()]
                     if missing:
                         raise RuntimeError(f"Not in this version: {', '.join(missing)}")
                     with no_fallbacks():
-                        found = retrieve_all_pipelines(question.text, *columns, top_k=TOP)
+                        found = {method: answer["results"] for method, answer in
+                                 retrieve_all_pipelines(question.text, *columns, top_k=TOP).items()}
+                        with MixRetriever(columns[1]) as search:
+                            found["no_past"] = search.retrieve(question.text, TOP, use_past=False).results
+                            found["mix"], sure = search.retrieve(question.text, TOP)
+                            past = search.clues.has_past
                     row.update(
                         commit=question.commit,
                         wanted={"files": question.files, "functions": question.functions},
-                        found={m: [[r.file_path.replace("\\", "/"), r.name] for r in found[m]["results"]]
-                               for m in METHODS})
+                        found={m: [[r.file_path.replace("\\", "/"), r.name] for r in found[m]] for m in METHODS},
+                        sure=sure, past=past)
                 except Exception as error:
                     row["error"] = f"{type(error).__name__}: {error} {getattr(error, 'stderr', '') or ''}".strip()
                     loaded, tries = None, tries + 1  # a new folder: files of a half-written version could stay
@@ -145,18 +159,30 @@ def _hits(row: dict, method: str, top: int, kind: str = "files", every: bool = T
     return all_found(names, wanted) if every else any(all_found(names, [w]) for w in wanted)
 
 
-def report(rows: List[dict], total: int = TOTAL) -> str:
+def _label(rows: List[dict]) -> tuple:
+    """How often the first result was in a changed file when it was called sure and not sure. Whether that is enough."""
+    right = {sure: [_hits(row, "mix", 1, every=False) for row in rows if row["sure"] is sure] for sure in (True, False)}
+    shares = {sure: sum(hits) / len(hits) if hits else 0 for sure, hits in right.items()}
+    text = '  "sure" was right {} of {} times ({:.0%}), "not sure" {} of {} ({:.0%}).'.format(
+        *(value for sure, hits in right.items() for value in (sum(hits), len(hits), shares[sure])))
+    # Rounded: 0.85 - 0.70 is a little less than 0.15 for a computer
+    return text, all(right.values()) and shares[True] >= SURE and round(shares[True] - shares[False], 9) >= APART
+
+
+def report(rows: List[dict], total: int = EXAM, practice: bool = False) -> str:
     """The main question first, then everything else for information."""
     ran = [row for row in rows if "error" not in row]
     failed = [row["id"] for row in rows if "error" in row]
-    # The graph may add pieces to a short list. More places are no better search, so both get the same number.
-    places = [min(TOP, len(row["found"]["B_vec"])) for row in ran]
-    pairs = [(_hits(row, "B_vec", n), _hits(row, "B_hybrid", n)) for row, n in zip(ran, places)]
+    # Search with the graph can find fewer pieces. More places are no better search, so both get the same number.
+    places = [min(TOP, len(row["found"]["B_hybrid"])) for row in ran]
+    pairs = [(_hits(row, "B_hybrid", n), _hits(row, "mix", n)) for row, n in zip(ran, places)]
     short = sum(n < TOP for n in places)
     better, worse = pairs.count((False, True)), pairs.count((True, False))
     p = sign_test(better, worse)
 
-    lines = ["Does search with the graph find all changed files in the top 10 more often than code only?"]
+    label, label_stays = _label(ran)
+    lines = ["Practice: these questions were used to build the search, so this proves nothing."] if practice else []
+    lines.append("Does the new mix find all changed files in the top 10 more often than search with the graph?")
     if len(rows) < total:
         lines.append(f"  No answer yet: {len(rows)} of {total} questions have been run.")
     elif len(failed) > MAY_FAIL * total:
@@ -164,15 +190,21 @@ def report(rows: List[dict], total: int = TOTAL) -> str:
     else:
         split = f"({better} better, {worse} worse, p = {p:.3f})"
         side = "better" if better > worse else "worse"
-        lines.append(f"  A clear difference: {side} with the graph {split}" if p < LIMIT
+        lines.append(f"  A clear difference: {side} with the new mix {split}" if p < LIMIT
                      else f"  There is no clear difference {split}")
         lines.append(f"  Both right: {pairs.count((True, True))}. Both wrong: {pairs.count((False, False))}.")
-        lines.append(f"  Code only found fewer than {TOP} pieces for {short} question{'s' * (short != 1)}. "
-                     "There, only as many pieces of the graph's list count.")
+        lines.append(f"  Search with the graph found fewer than {TOP} pieces for {short} question{'s' * (short != 1)}. "
+                     "There, only as many pieces of the new mix count.")
+        if not practice:
+            label += f" The label {'stays' if label_stays else 'goes'}."
     if failed:
         lines.append(f"  {len(failed)} could not be run: {', '.join(failed)}")
     if not ran:
         return "\n".join(lines)
+    lines.append(label)
+    without = Counter(row["repo"] for row in ran if not row["past"])
+    if without:
+        lines.append("  Searched without past changes: " + ", ".join(f"{repo} ({n})" for repo, n in without.items()))
 
     def line(label: str, among: List[dict], methods=METHODS, **options) -> str:
         cells = [f"{sum(_hits(r, m, **options) for r in among):>5} ({sum(_hits(r, m, **options) for r in among) / len(among):>4.0%})"
@@ -187,8 +219,8 @@ def report(rows: List[dict], total: int = TOTAL) -> str:
         lines.append(line(f"At least one changed file, top {top}", ran, top=top, every=False))
     with_functions = [row for row in ran if row["wanted"]["functions"]]
     if with_functions:
-        lines.append(line("All changed functions, top 10", with_functions, ("B_vec", "B_hybrid"),
-                          top=10, kind="functions"))
+        lines.append(line("All changed functions, top 10", with_functions,
+                          [method for method in METHODS if method != "A"], top=10, kind="functions"))
     for repo in dict.fromkeys(row["repo"] for row in ran):
         lines.append(line(f"{repo}: all changed files, top 10", [r for r in ran if r["repo"] == repo], top=10))
     return "\n".join(lines)
@@ -256,7 +288,8 @@ def download() -> None:
 def main(argv: List[str] = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repos", default="", help="Only these, such as click,pytest,sqlglot")
-    parser.add_argument("--out", type=Path, default=FOLDER / "results.jsonl", help="Results file")
+    parser.add_argument("--exam", action="store_true", help="The one final test, on the four projects held back")
+    parser.add_argument("--out", type=Path, help="Results file. practice.jsonl or exam.jsonl if not given")
     parser.add_argument("--cpu", action="store_true", help="Run without a graphics card (many hours)")
     parser.add_argument("--download", action="store_true", help="Get Loc-Bench first: at most 620 MB")
     args = parser.parse_args(argv)
@@ -269,7 +302,13 @@ def main(argv: List[str] = None) -> None:
                  "(venv/Scripts/python.exe), or add --cpu to run for many hours without one.")
 
     chosen = [name for name in args.repos.split(",") if name]
-    questions = [q for q in load_questions() if not chosen or q.repo.split("/")[-1] in chosen]
+    held_back = {repo.split("/")[-1] for repo in HELD_BACK}
+    if chosen and (args.exam or held_back & {name.split("/")[-1] for name in chosen}):
+        sys.exit(f"{', '.join(sorted(held_back))} are held back for the final test. It searches all of them at once, "
+                 "and only them: --exam without --repos.")
+    out = args.out or FOLDER / ("exam.jsonl" if args.exam else "practice.jsonl")
+    questions = [q for q in load_questions() if (q.repo in HELD_BACK) == args.exam
+                 and (not chosen or q.repo.split("/")[-1] in chosen)]
     absent = sorted({q.repo for q in questions if not _repo_folder(q.repo).exists()})
     if absent:
         print(f"Not on this computer, skipped: {', '.join(absent)}")
@@ -279,9 +318,10 @@ def main(argv: List[str] = None) -> None:
             lock.bind(("127.0.0.1", LOCK_PORT))
         except OSError:
             sys.exit("A benchmark is already running. Two at once would search each other's versions.")
-        run(questions, {q.repo: _repo_folder(q.repo) for q in questions}, args.out)
-    if args.out.exists():
-        print("\n" + report(read_rows(args.out)) + f"\n\nSaved in {args.out}")
+        run(questions, {q.repo: _repo_folder(q.repo) for q in questions}, out)
+    if out.exists():
+        text = report(read_rows(out), EXAM if args.exam else PRACTICE, practice=not args.exam)
+        print(f"\n{text}\n\nSaved in {out}")
 
 
 if __name__ == "__main__":

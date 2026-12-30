@@ -16,7 +16,9 @@ LOCBENCH_REPOS = [
     "tobymao/sqlglot", "yt-dlp/yt-dlp", "dask/dask", "huggingface/diffusers",
     "modin-project/modin", "python/mypy", "keras-team/keras", "UKPLab/sentence-transformers",
 ]
-TOTAL = 15 + 15 + 118
+# Used for nothing before the one final test of the new search
+HELD_BACK = ["yt-dlp/yt-dlp", "huggingface/diffusers", "modin-project/modin", "keras-team/keras"]
+EXAM, PRACTICE = 64, 84  # questions of these projects, and of all others
 MAX_CHARS = 500
 
 
