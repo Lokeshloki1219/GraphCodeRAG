@@ -11,14 +11,12 @@ import argparse
 import sys
 import subprocess
 from pathlib import Path
-from typing import List
 from rich.console import Console
 from rich.table import Table
 
 from graphcoderag.config import REPOS_DIR
-from graphcoderag.ingestion.code_chunker import CodeChunk
 from graphcoderag.ingestion.file_scanner import clone_dir
-from graphcoderag.ingestion.pipeline import parse_repository
+from graphcoderag.ingestion.pipeline import ParsedRepo, parse_repository
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
 from graphcoderag.storage.graph_store import GraphStore
 
@@ -41,8 +39,8 @@ def run_ingestion(
     repo_path: str,
     skip_graph: bool = False,
     skip_vector: bool = False,
-) -> List[CodeChunk]:
-    """Parse a repository and store its index and graph in a folder of its own."""
+) -> ParsedRepo:
+    """Parse a repository and store its index and graph in a folder of its own. Returns what was parsed."""
     console.print(f"\n[bold green]{'=' * 55}[/bold green]")
     console.print(f"[bold green]  GraphCodeRAG Ingestion Pipeline[/bold green]")
     console.print(f"[bold green]{'=' * 55}[/bold green]\n")
@@ -55,7 +53,7 @@ def run_ingestion(
         console.print(f"  [red]Error parsing {path}: {error}[/red]")
     if not all_chunks:
         console.print("[red]No Python code found! Check the repo path.[/red]")
-        return []
+        return repo
     console.print(f"  [cyan]{len(repo.files)}[/cyan] files, [cyan]{len(all_chunks)}[/cyan] chunks, "
                   f"[cyan]{len(repo.links)}[/cyan] links ({len(repo.failed)} parse errors)\n")
 
@@ -126,7 +124,7 @@ def run_ingestion(
                 f"-- {preview}..."
             )
 
-    return all_chunks
+    return repo
 
 
 if __name__ == "__main__":

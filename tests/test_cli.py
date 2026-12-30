@@ -1,4 +1,6 @@
 """Tests for the command line tools. Fast and offline."""
+from pathlib import Path
+
 import pytest
 
 import run_ingestion
@@ -118,7 +120,7 @@ def test_an_empty_folder_does_not_erase_the_previous_load(tmp_path):
     repo = _repo(tmp_path / "app")
     run_ingestion.run_ingestion(repo)
     (tmp_path / "app" / "app.py").unlink()
-    assert run_ingestion.run_ingestion(repo) == []
+    assert run_ingestion.run_ingestion(repo).chunks == []
     assert _names(repo) == {"help", "run"}
     with _graph(repo) as graph:
         assert graph.find("run")
@@ -221,6 +223,16 @@ def test_an_unknown_name(loaded):
     for question in (run_query.show_callers, run_query.show_impact):
         assert loaded(question, "nothing[/x]") == (
             1, ['No function or class named "nothing[/x]" in this repository.'])
+
+
+def test_a_graph_answer_can_be_used_without_printing(tmp_path, capsys):
+    run_ingestion.run_ingestion(_repo(tmp_path / "app"))
+    folder = Path(faiss_store.FAISS_INDEX_DIR) / pick_cli_repo()
+    capsys.readouterr()
+    text = run_query.graph_answer(folder, "help", run_query.callers_lines)
+    assert "run   app.py:5" in text and capsys.readouterr().out == ""
+    with pytest.raises(ValueError, match='named "nope"'):
+        run_query.graph_answer(folder, "nope", run_query.callers_lines)
 
 
 def test_questions_need_a_loaded_graph(tmp_path, capsys):
