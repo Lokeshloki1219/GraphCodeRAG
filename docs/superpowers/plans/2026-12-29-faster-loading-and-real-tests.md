@@ -1,6 +1,6 @@
 # Faster Loading and Real Tests Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Loading a repo again embeds only what changed, search is tested on 148 real questions in the right code versions, and one command shows how well search works on the user's own repo.
 
@@ -126,7 +126,7 @@ In `tests/test_cli.py`: `test_loading_again_says_what_was_kept`. The second `run
 **Interfaces:**
 - Produces: `git(repo, *args, env: dict = None) -> str` (output, raises `CalledProcessError`). `write_version(repo, commit: str, folder) -> Path` returns `folder/"code"`. Calling it again with the same folder changes only the files that differ.
 
-- [ ] **Step 1: Write the failing tests.** Fixture `history`: a real git repo in `tmp_path` with three commits (add `app.py` and `old.py`; change `app.py`; delete `old.py`) and a `.gitattributes` with `old.py export-ignore`.
+- [x] **Step 1: Write the failing tests.** Fixture `history`: a real git repo in `tmp_path` with three commits (add `app.py` and `old.py`; change `app.py`; delete `old.py`) and a `.gitattributes` with `old.py export-ignore`.
 
 | Test | Asserts |
 |---|---|
@@ -136,9 +136,9 @@ In `tests/test_cli.py`: `test_loading_again_says_what_was_kept`. The second `run
 | `test_a_sparse_checkout_still_gives_all_files` | after `git sparse-checkout set nothing`, the version is complete |
 | `test_a_partial_copy_gets_its_files` | `git clone --filter=blob:none --no-checkout file://…` of `history`, with `uploadpack.allowFilter` set in the source: complete |
 
-- [ ] **Step 2: Run them.** `python -m pytest tests/test_benchmark.py -q` Expected: FAIL, no module `git_versions`.
+- [x] **Step 2: Run them.** `python -m pytest tests/test_benchmark.py -q` Expected: FAIL, no module `git_versions`.
 
-- [ ] **Step 3: Implement.** The one command, with `GIT_INDEX_FILE=<folder>/index` and `GIT_LFS_SKIP_SMUDGE=1` added to the environment:
+- [x] **Step 3: Implement.** The one command, with `GIT_INDEX_FILE=<folder>/index` and `GIT_LFS_SKIP_SMUDGE=1` added to the environment:
 
 ```
 git -C <repo> -c gc.auto=0 -c core.longpaths=true -c core.sparseCheckout=false
@@ -148,9 +148,9 @@ git -C <repo> -c gc.auto=0 -c core.longpaths=true -c core.sparseCheckout=false
 
 Not `checkout-index`: in a partial copy it downloads files one by one.
 
-- [ ] **Step 4: Run the tests, then `FAST`.** Expected: all pass.
-- [ ] **Step 5: Check** on `data/repos/pytest`: write the versions of the 15 bugs (`base_commit` in `data/swebench/swebench_lite_selected.json`) one after another into one temporary folder. Expected: every file in `relevant_files` exists in its version.
-- [ ] **Step 6: Commit** `feat: Read old versions of a repo without touching it`
+- [x] **Step 4: Run the tests, then `FAST`.** Expected: all pass.
+- [x] **Step 5: Check** on `data/repos/pytest`: write the versions of the 15 bugs (`base_commit` in `data/swebench/swebench_lite_selected.json`) one after another into one temporary folder. Expected: every file in `relevant_files` exists in its version.
+- [x] **Step 6: Commit** `feat: Read old versions of a repo without touching it`
 
 ### Task 3: Questions and what counts as right
 
@@ -164,7 +164,7 @@ Not `checkout-index`: in a partial copy it downloads files one by one.
   - `LOCBENCH = DATA_DIR / "benchmark" / "locbench.json"`, `LOCBENCH_REPOS` (the 8 names below).
 - Produces, in `metrics.py`: `all_found(found: List[str], wanted: List[str]) -> bool` and `sign_test(better: int, worse: int) -> float`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_form_text_is_removed_and_the_title_stays():
@@ -191,14 +191,14 @@ def test_sign_test(better, worse, p):
 
 Also `test_locbench_rows_become_questions`: a made-up `locbench.json` with one row of a chosen project and one of another gives one question, with files taken from `edit_functions` without repeats.
 
-- [ ] **Step 2: Run them.** Expected: FAIL on import.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run them.** Expected: FAIL on import.
+- [x] **Step 3: Implement.**
   - `clean_texts` rules, in order: remove `<!-- … -->` over several lines; keep the first line; drop later lines that are empty, match `^\s*([-*]\s*)?\[[ xX]\]`, start with `#`, or appear in 3 or more texts; join, collapse spaces, cut at 500.
   - `sign_test`: `n = better + worse`, `min(1, 2 * sum(comb(n, i) for i in range(max(better, worse), n + 1)) / 2**n)`, and 1 for `n == 0`.
   - `LOCBENCH_REPOS`: `yt-dlp/yt-dlp`, `dask/dask`, `huggingface/diffusers`, `tobymao/sqlglot`, `modin-project/modin`, `python/mypy`, `keras-team/keras`, `UKPLab/sentence-transformers`.
   - Loc-Bench `created` is `created_at` (milliseconds). For pytest it is the commit's own date, from `git show -s --format=%ct`. Click has none, so 0.
-- [ ] **Step 4: Run `FAST`.** Expected: all pass.
-- [ ] **Step 5: Commit** `feat: Clean question texts and an exact test for differences`
+- [x] **Step 4: Run `FAST`.** Expected: all pass.
+- [x] **Step 5: Commit** `feat: Clean question texts and an exact test for differences`
 
 ### Task 4: Run the benchmark, first on Click and pytest
 
@@ -218,7 +218,7 @@ One line per question in `--out`:
 
 or `{"id": "...", "repo": "...", "error": "..."}`. The first line is `{"code": <git describe --always --dirty --abbrev=40 of this project>, "model": <name>}`.
 
-- [ ] **Step 1: Write the failing tests** (sandbox fixture, `history` repo, no model)
+- [x] **Step 1: Write the failing tests** (sandbox fixture, `history` repo, no model)
 
 | Test | Asserts |
 |---|---|
@@ -241,14 +241,14 @@ def test_the_answer_comes_only_from_a_complete_run():
     assert "clear difference: worse with the graph" in report(_rows(0, 6, 10), total=16)
 ```
 
-- [ ] **Step 2: Run them.** Expected: FAIL on import.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run them.** Expected: FAIL on import.
+- [x] **Step 3: Implement.**
   - Per project: one `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)`, questions sorted by `created`, collections from `repo_key = "bench_" + <short name>`. Consecutive questions on the same commit are not loaded again.
   - Rows are appended and flushed at once. A question that is tried again replaces its error row when the file is read: the last row for an id counts.
   - `report`: the main question first (B_vec against B_hybrid, all wanted files in the top 10 pieces, limit p < 0.05). Failed questions count as run and are listed by id. Then a table for information: the three methods, all and at least one file, top 1, 5 and 10; functions in the top 10 for the questions that have them, `-` for plain text; one line per project.
-- [ ] **Step 4: Run `FAST`.** Expected: all pass.
-- [ ] **Step 5: Run it** on Click and pytest: `python -m graphcoderag.evaluation.benchmark --repos click,pytest --out data/benchmark/trial.jsonl`. Expected: 30 questions, 0 errors, "No answer yet: 30 of 148". Note the time per version. Stop it once in the middle and start it again.
-- [ ] **Step 6: Commit** `feat: Test search in the version each bug was found in`
+- [x] **Step 4: Run `FAST`.** Expected: all pass.
+- [x] **Step 5: Run it** on Click and pytest: `python -m graphcoderag.evaluation.benchmark --repos click,pytest --out data/benchmark/trial.jsonl`. Expected: 30 questions, 0 errors, "No answer yet: 30 of 148". Note the time per version. Stop it once in the middle and start it again.
+- [x] **Step 6: Commit** `feat: Test search in the version each bug was found in`
 
 ### Task 5: Loc-Bench and the main question
 
@@ -257,13 +257,13 @@ def test_the_answer_comes_only_from_a_complete_run():
 **Interfaces:**
 - Produces: `python -m graphcoderag.evaluation.benchmark --download`; `clone(repo: str) -> Path` into `data/benchmark/repos/<owner>__<name>`.
 
-- [ ] **Step 1: Write the failing tests.** `test_an_interrupted_clone_is_not_used`: `clone` works in `<name>.tmp` and renames at the end; a leftover `.tmp` folder is not taken for a clone. `test_download_says_what_and_how_much_first`: the text names GitHub, Hugging Face, 620 MB and `data/benchmark`, and is printed before the first download starts.
-- [ ] **Step 2: Run, implement, run.** Clone with `git clone --filter=blob:none --no-checkout https://github.com/<repo>`. If a commit is missing: `git fetch origin <commit>`. The questions come from `https://datasets-server.huggingface.co/rows?dataset=czlll/Loc-Bench_V1&config=default&split=test`, 100 rows per call. Any count other than 118 stops with a message. Without `--download`, the benchmark runs what is there and says what is missing.
-- [ ] **Step 3: Commit** `feat: Add 118 questions from Loc-Bench`. The code must not change after this until the full run is done: the results are tied to it.
-- [ ] **Step 4: STOP. Ask the user for the download** (source, size, folder). Go on only after a yes.
-- [ ] **Step 5: Download, then run sqlglot** (`--repos sqlglot`). Expected: 15 questions. Read a few results by hand: is the wanted file named in the form in which search returns it?
-- [ ] **Step 6: The full run**, in the background, more than an hour. Expected: 148 rows, and an answer to the main question. If more than 7 questions (5%) failed, find the cause first and start again with a new `--out`.
-- [ ] **Step 7: Save and commit.** Copy the results to `evaluation_results/benchmark_148.jsonl`. Check that no question text is in it: take 40 characters from the middle of every Loc-Bench text and look for them, 0 hits expected. Commit `test: Results of 148 questions`. **Do not tune anything in this plan, whatever the answer is.**
+- [x] **Step 1: Write the failing tests.** `test_an_interrupted_clone_is_not_used`: `clone` works in `<name>.tmp` and renames at the end; a leftover `.tmp` folder is not taken for a clone. `test_download_says_what_and_how_much_first`: the text names GitHub, Hugging Face, 620 MB and `data/benchmark`, and is printed before the first download starts.
+- [x] **Step 2: Run, implement, run.** Clone with `git clone --filter=blob:none --no-checkout https://github.com/<repo>`. If a commit is missing: `git fetch origin <commit>`. The questions come from `https://datasets-server.huggingface.co/rows?dataset=czlll/Loc-Bench_V1&config=default&split=test`, 100 rows per call. Any count other than 118 stops with a message. Without `--download`, the benchmark runs what is there and says what is missing.
+- [x] **Step 3: Commit** `feat: Add 118 questions from Loc-Bench`. The code must not change after this until the full run is done: the results are tied to it.
+- [x] **Step 4: STOP. Ask the user for the download** (source, size, folder). Go on only after a yes.
+- [x] **Step 5: Download, then run sqlglot** (`--repos sqlglot`). Expected: 15 questions. Read a few results by hand: is the wanted file named in the form in which search returns it?
+- [x] **Step 6: The full run**, in the background, more than an hour. Expected: 148 rows, and an answer to the main question. If more than 7 questions (5%) failed, find the cause first and start again with a new `--out`.
+- [x] **Step 7: Save and commit.** Copy the results to `evaluation_results/benchmark_148.jsonl`. Check that no question text is in it: take 40 characters from the middle of every Loc-Bench text and look for them, 0 hits expected. Commit `test: Results of 148 questions`. **Do not tune anything in this plan, whatever the answer is.**
 
 ### Task 6: Self-test
 
@@ -274,7 +274,7 @@ def test_the_answer_comes_only_from_a_complete_run():
 - Produces: `is_code_file(rel_path) -> bool` in `file_scanner.py`: the skip rules of `scan_repository`, which now calls it. In `run_selftest.py`: `@dataclass Change: commit: str; title: str; files: List[str]`, `pick_changes(repo: Path, limit: int = 30) -> List[Change]`, `main(argv=None) -> int`.
 - Command: `python run_selftest.py [--repo NAME]`.
 
-- [ ] **Step 1: Write the failing tests** for `pick_changes`, on a small git repo built from a table of (title, author, files, lines).
+- [x] **Step 1: Write the failing tests** for `pick_changes`, on a small git repo built from a table of (title, author, files, lines).
 
 Skipped, one case each: `Upgrade ruff`, `Drop an accidental typo`, `Bump version to 2`, `Revert "Add x"`, `[pre-commit.ci] update hooks`, `docs: explain the cache better`, `Fix crash now` (3 words), an author with `[bot]`, 6 changed files, 4 changed lines, only a new file, only `tests/helper.py`, only `scripts/x.py`, `config: handle an empty value here` for `pkg/config/argparsing.py`, `Make runner stop on first error` for `pkg/runner.py`.
 
@@ -291,23 +291,23 @@ And for `main`, with the sandbox fixture and `limit` questions from a repo with 
 | `test_a_folder_inside_a_git_repo` | loaded folder is `<repo>/backend`: paths are relative to `backend`, other folders are ignored |
 | `test_not_a_git_repo` | exit 1 with a message, no traceback |
 
-- [ ] **Step 2: Run them.** Expected: FAIL on import.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run them.** Expected: FAIL on import.
+- [x] **Step 3: Implement.**
   - History: `git -c core.quotepath=false log --no-merges --no-renames --relative --name-status --format=%x01%H%x02%an%x02%s -- .`. Changed lines come from `diff --numstat`, only for commits that pass the other rules, because this can download files in a partial copy.
   - Housekeeping titles, ignoring case. At the start, as a whole word (so that `Circular imports …` is not `ci`): `build(`, `chore`, `ci`, `style`, `docs`, `[docs]`, `bump`, `upgrade`, `release`, `prepare`, `merge`, `revert`, `[pre-commit`, `[automated`. Anywhere, as a word: typo(s), lint, linter, ruff, mypy, pylint, formatting, reformat, whitespace, spelling, docstring(s), changelog, comment(s), annotation(s).
   - Folders whose files never count: `tests`, `test`, `testing`, `docs`, `doc`, `scripts`, and everything `is_code_file` refuses.
   - Before the first question, copy the loaded index folder to a new collection `selftest_<name>` so that its vectors are reused, search in `folder/"code"/<git rev-parse --show-prefix>`, version `<commit>~1`, `retrieve(title, final_top_k=10)`. Delete the copy at the end, also after an error or Ctrl+C.
   - In a partial copy (`git config --get-regexp remote\..*\.promisor`), say before the start that git may download older files into the repo's `.git` folder.
   - Report text: as in section 6 of the spec, "off by up to" `round(98 / sqrt(n))` points. If there is no graph for a version, that change is left out and counted in one line.
-- [ ] **Step 4: Run `FAST`.** Expected: all pass, also the scanner tests that exist today.
-- [ ] **Step 5: Run it** on pytest, loaded from the command line into a temporary index folder. Expected: 30 changes. Read the 30 titles: none is housekeeping or names its file. `git -C data/repos/pytest status` is the same as before.
-- [ ] **Step 6: Commit** `feat: Test search on the user's own past changes`
+- [x] **Step 4: Run `FAST`.** Expected: all pass, also the scanner tests that exist today.
+- [x] **Step 5: Run it** on pytest, loaded from the command line into a temporary index folder. Expected: 30 changes. Read the 30 titles: none is housekeeping or names its file. `git -C data/repos/pytest status` is the same as before.
+- [x] **Step 6: Commit** `feat: Test search on the user's own past changes`
 
 ### Task 7: README, final checks
 
 **Files:** Modify `README.md`.
 
-- [ ] **Step 1: Replace the evaluation section.** The main question and its answer first, in plain words, then the table from `report`. Say how the questions were chosen, what "right" means, that the May 2026 tables are gone because they searched pytest bugs in code where they were already fixed, and that scores may be lower for that reason. Correct line 34 ("On our 30 questions…"). Add the two commands, the new files in the project tree, and one sentence that a second load embeds only changes. Mention the split into "improve" and "held back" projects for later tuning.
-- [ ] **Step 2: Check every "Done when" line** of the spec, each with a command and its output. The one that needs its own run: reload pytest one commit later with `CUDA_VISIBLE_DEVICES=-1`. Expected: under 15 s without the start of the model.
-- [ ] **Step 3: Run `FAST`, the live tests and `check_search.py` for both repos.** Known: `test_graph_retriever_by_chunk_id` gives an old error under pytest; it only works as a script.
-- [ ] **Step 4: Commit** `docs: Show the new results`
+- [x] **Step 1: Replace the evaluation section.** The main question and its answer first, in plain words, then the table from `report`. Say how the questions were chosen, what "right" means, that the May 2026 tables are gone because they searched pytest bugs in code where they were already fixed, and that scores may be lower for that reason. Correct line 34 ("On our 30 questions…"). Add the two commands, the new files in the project tree, and one sentence that a second load embeds only changes. Mention the split into "improve" and "held back" projects for later tuning.
+- [x] **Step 2: Check every "Done when" line** of the spec, each with a command and its output. The one that needs its own run: reload pytest one commit later with `CUDA_VISIBLE_DEVICES=-1`. Expected: under 15 s without the start of the model.
+- [x] **Step 3: Run `FAST`, the live tests and `check_search.py` for both repos.** Known: `test_graph_retriever_by_chunk_id` gives an old error under pytest; it only works as a script.
+- [x] **Step 4: Commit** `docs: Show the new results`

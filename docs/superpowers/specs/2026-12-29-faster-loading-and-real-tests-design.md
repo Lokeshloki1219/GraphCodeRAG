@@ -1,7 +1,7 @@
 # GraphCodeRAG upgrade, part 2: faster loading and tests we can trust
 
-Date: 2026-12-29. Status: part A approved after a review. Parts B and C were changed as
-the review asked (section 12) and wait for approval. Nothing here is built yet.
+Date: 2026-12-29. Status: approved after a review (section 12) and built. The results
+are in the README.
 
 ## 1. Why
 
