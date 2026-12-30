@@ -88,12 +88,17 @@ eight projects are all those with at least 8 questions and under 150 MB on GitHu
 3. Join the rest and cut it at 500 characters, as today.
 
 Without step 2, all 27 yt-dlp questions are mostly "DO NOT REMOVE OR SKIP THE ISSUE TEMPLATE". Tried
-on all 118 questions, it leaves the real report, and none becomes empty.
+on all 118 questions, none becomes empty. Four
+diffusers questions keep only their title: they share one text but have different answers, so no method
+can find them all.
 
 ### What counts as right
 
 - "Top 10" means the first 10 pieces of code that search returns, because those are what the user gets.
   They can come from fewer than 10 files.
+- **Both methods get the same number of pieces.** Code only sometimes finds fewer than 10, because parts of
+  one class are joined, and the graph then adds some. For the main question, only as many pieces of the
+  graph's list count as code only found. More places would not mean better search.
 - **Right** means that every file the fix changed is among them, as in the Loc-Bench paper. The same
   for functions. 33 of the 118 questions need several functions, 4 need several files.
 - "At least one of the changed files" is reported next to it.
@@ -115,6 +120,8 @@ How likely the test is to notice a real gain of 10 points (12% of questions bett
 | 30 | 10% |
 | 60 | 43% |
 | 148 | 91% |
+
+There is no answer if more than 5% of the questions could not be run.
 
 All other numbers (top 1 and 5, functions, single projects, plain text pieces) are shown for
 information, without saying which method is better.

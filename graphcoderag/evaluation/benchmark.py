@@ -6,11 +6,15 @@ Does the code graph help search? 148 real questions, each searched in the versio
     python -m graphcoderag.evaluation.benchmark --download       Loc-Bench: 118 of the 148 questions
 
 A stopped run continues where it was. The full run takes more than an hour on a graphics card.
+Do not change anything in data/ between a stop and the next start.
 """
 import argparse
+import contextlib
 import hashlib
 import json
+import logging
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,6 +35,8 @@ FOLDER = DATA_DIR / "benchmark"
 METHODS = {"A": "plain text", "B_vec": "code only", "B_hybrid": "with graph"}
 TOP = 10  # pieces of code
 LIMIT = 0.05
+MAY_FAIL = 0.05  # of the questions
+LOCK_PORT = 48148
 GITHUB = "https://github.com/"
 ROWS = ("https://datasets-server.huggingface.co/rows?dataset=czlll/Loc-Bench_V1"
         "&config=default&split=test&length=100&offset=")
@@ -71,6 +77,22 @@ def _start(out: Path) -> set:
     return {row["id"] for row in read_rows(out) if "error" not in row}
 
 
+class _Refuse(logging.Handler):
+    def emit(self, record):
+        raise RuntimeError(record.getMessage())
+
+
+@contextlib.contextmanager
+def no_fallbacks():
+    """Search goes on without the graph or its name filter after an error, and only logs it. Here it must fail."""
+    refuse, log = _Refuse(logging.WARNING), logging.getLogger("graphcoderag.retrieval")
+    log.addHandler(refuse)
+    try:
+        yield
+    finally:
+        log.removeHandler(refuse)
+
+
 def run(questions: List[Question], repos: Dict[str, Path], out: Path) -> None:
     """Search every question that has no result yet, and save each result at once."""
     done = _start(out)
@@ -82,20 +104,22 @@ def run(questions: List[Question], repos: Dict[str, Path], out: Path) -> None:
     for repo, waiting in by_repo.items():
         key = "bench_" + repo.split("/")[-1]
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-            loaded = None
+            loaded, tries = None, 0
             for number, question in enumerate(waiting, 1):
                 started = time.time()
                 row = {"id": question.id, "repo": repo}
                 try:
                     if question.commit != loaded:
                         loaded = None
-                        code = write_version(repos[repo], question.commit, folder) if question.commit else repos[repo]
+                        code = write_version(
+                            repos[repo], question.commit, Path(folder) / str(tries)) if question.commit else repos[repo]
                         columns = ensure_baseline_ingested(key, str(code)), ensure_ast_ingested(key, str(code))
                         loaded = question.commit
                     missing = [f for f in question.files if not (Path(code) / f).is_file()]
                     if missing:
                         raise RuntimeError(f"Not in this version: {', '.join(missing)}")
-                    found = retrieve_all_pipelines(question.text, *columns, top_k=TOP)
+                    with no_fallbacks():
+                        found = retrieve_all_pipelines(question.text, *columns, top_k=TOP)
                     row.update(
                         commit=question.commit,
                         wanted={"files": question.files, "functions": question.functions},
@@ -103,9 +127,14 @@ def run(questions: List[Question], repos: Dict[str, Path], out: Path) -> None:
                                for m in METHODS})
                 except Exception as error:
                     row["error"] = f"{type(error).__name__}: {error} {getattr(error, 'stderr', '') or ''}".strip()
-                    print(f"  FAILED {row['error']}", flush=True)
+                    loaded, tries = None, tries + 1  # a new folder: files of a half-written version could stay
                 with open(out, "a", encoding="utf-8") as file:
                     file.write(json.dumps(row) + "\n")
+                if "error" in row:
+                    print(f"  FAILED {ascii(row['error'])}", flush=True)
+                    if "CUDA" in row["error"]:  # every later question would fail too
+                        sys.exit("The graphics card failed, most likely because its memory is full. Close other "
+                                 "programs that use it, then run the same command again to continue.")
                 print(f"[{repo} {number}/{len(waiting)}] {question.id}  {time.time() - started:.0f} s", flush=True)
 
 
@@ -120,19 +149,26 @@ def report(rows: List[dict], total: int = TOTAL) -> str:
     """The main question first, then everything else for information."""
     ran = [row for row in rows if "error" not in row]
     failed = [row["id"] for row in rows if "error" in row]
-    pairs = [(_hits(row, "B_vec", TOP), _hits(row, "B_hybrid", TOP)) for row in ran]
+    # The graph may add pieces to a short list. More places are no better search, so both get the same number.
+    places = [min(TOP, len(row["found"]["B_vec"])) for row in ran]
+    pairs = [(_hits(row, "B_vec", n), _hits(row, "B_hybrid", n)) for row, n in zip(ran, places)]
+    short = sum(n < TOP for n in places)
     better, worse = pairs.count((False, True)), pairs.count((True, False))
     p = sign_test(better, worse)
 
     lines = ["Does search with the graph find all changed files in the top 10 more often than code only?"]
     if len(rows) < total:
         lines.append(f"  No answer yet: {len(rows)} of {total} questions have been run.")
+    elif len(failed) > MAY_FAIL * total:
+        lines.append(f"  No answer yet: {len(failed)} of {total} questions could not be run.")
     else:
         split = f"({better} better, {worse} worse, p = {p:.3f})"
         side = "better" if better > worse else "worse"
         lines.append(f"  A clear difference: {side} with the graph {split}" if p < LIMIT
                      else f"  There is no clear difference {split}")
         lines.append(f"  Both right: {pairs.count((True, True))}. Both wrong: {pairs.count((False, False))}.")
+        lines.append(f"  Code only found fewer than {TOP} pieces for {short} question{'s' * (short != 1)}. "
+                     "There, only as many pieces of the graph's list count.")
     if failed:
         lines.append(f"  {len(failed)} could not be run: {', '.join(failed)}")
     if not ran:
@@ -238,7 +274,12 @@ def main(argv: List[str] = None) -> None:
     if absent:
         print(f"Not on this computer, skipped: {', '.join(absent)}")
     questions = [q for q in questions if q.repo not in absent]
-    run(questions, {q.repo: _repo_folder(q.repo) for q in questions}, args.out)
+    with socket.socket() as lock:  # let go by the system when this program ends, however it ends
+        try:
+            lock.bind(("127.0.0.1", LOCK_PORT))
+        except OSError:
+            sys.exit("A benchmark is already running. Two at once would search each other's versions.")
+        run(questions, {q.repo: _repo_folder(q.repo) for q in questions}, args.out)
     if args.out.exists():
         print("\n" + report(read_rows(args.out)) + f"\n\nSaved in {args.out}")
 

@@ -99,11 +99,15 @@ class FaissVectorStore:
     def _load(self):
         """Load existing index + metadata from disk, or create empty."""
         saved = None
-        if self.index_path.exists() and self.meta_path.exists():
-            with open(self.meta_path, "r") as f:
-                saved = json.load(f)
-            # Indexes saved before checksums existed have none
-            if saved.get("index_sha256") not in (None, _sha256_of(self.index_path)):
+        if self.meta_path.exists():
+            try:
+                with open(self.meta_path, "r") as f:
+                    saved = json.load(f)
+                # Indexes saved before checksums existed have none
+                complete = saved.get("index_sha256") in (None, _sha256_of(self.index_path))
+            except (FileNotFoundError, ValueError):  # no vector file, or details that were cut off
+                complete = False
+            if not complete:
                 logger.warning(f"The saved index of {self.collection_name} is incomplete. "
                                "Load the repository again.")
                 self.damaged = True

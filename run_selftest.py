@@ -84,6 +84,7 @@ def pick_changes(repo: Path, limit: int = QUESTIONS) -> List[Change]:
 
 def _ask(changes: List[Change], repo: Path, loaded: Path) -> tuple:
     """Search every change in its own version. Returns the files found per change, and the errors."""
+    from graphcoderag.evaluation.benchmark import no_fallbacks
     from graphcoderag.evaluation.swebench_runner_v2 import ensure_ast_ingested
     from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 
@@ -95,20 +96,23 @@ def _ask(changes: List[Change], repo: Path, loaded: Path) -> tuple:
     try:
         shutil.copytree(loaded, copy)  # its vectors are used again
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            tries = 0
             for number, change in enumerate(changes, 1):
                 print(f"\r  {number} of {len(changes)} ", end="", flush=True)
                 try:
-                    code = write_version(repo, f"{change.commit}~1", folder) / prefix
+                    code = write_version(repo, f"{change.commit}~1", Path(folder) / str(tries)) / prefix
                     with contextlib.redirect_stdout(io.StringIO()):
                         collection = ensure_ast_ingested(key, str(code))
                     search = HybridRetriever(collection_name=collection)
                     try:
-                        results = search.retrieve(change.title, final_top_k=TOP)
+                        with no_fallbacks():
+                            results = search.retrieve(change.title, final_top_k=TOP)
                     finally:
                         search.close()
                     found.append((change, [r.file_path for r in results]))
                 except Exception as error:
                     errors.append(getattr(error, "stderr", None) or str(error))
+                    tries += 1  # a new folder: files of a half-written version could stay
     finally:
         shutil.rmtree(copy, ignore_errors=True)
         print("\r" + " " * 20 + "\r", end="")
@@ -129,11 +133,15 @@ def main(argv: List[str] = None) -> int:
         print(f"The folder of {loaded} is gone: {repo}. Load it again with run_ingestion.py.")
         return 1
     try:
-        changes = pick_changes(repo)
         shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == "true"
-        partial = "true" in git(repo, "config", "--get-regexp", r"^(remote\..*\.promisor|core\.bare)$")
+        if ".promisor=true" in git(repo, "config", "--list"):
+            print("This is a partial copy: git may download older files into its .git folder. Nothing else changes.")
+        changes = pick_changes(repo)
     except subprocess.CalledProcessError as error:
         print(f"{repo} has no git history that can be used: {error.stderr.strip()}")
+        return 1
+    except FileNotFoundError:
+        print("The self-test needs git, and git was not found on this computer.")
         return 1
     if len(changes) < FEWEST:
         print(f"Only {len(changes)} past changes can be used as questions, {FEWEST} are needed.")
@@ -144,8 +152,6 @@ def main(argv: List[str] = None) -> int:
 
     print(f"Testing search on {len(changes)} past changes of {repo.name}\n"
           "  The title of each change is the question. The files it changed are the answer.")
-    if partial:
-        print("  This is a partial copy: git may download older files into its .git folder. Nothing else changes.")
     found, errors = _ask(changes, repo, FaissVectorStore(loaded).index_dir)
     if errors:
         print(f"\n  {len(errors)} change{'s' * (len(errors) > 1)} could not be searched, for example: "

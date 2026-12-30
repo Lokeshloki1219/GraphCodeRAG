@@ -2,10 +2,12 @@
 import json
 import re
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import run_ingestion
@@ -15,6 +17,7 @@ from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
 from graphcoderag.evaluation.questions import Question, clean_texts, load_questions
 from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+from graphcoderag.storage import embedding, faiss_store
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
 
 pytestmark = pytest.mark.usefixtures("sandbox")
@@ -91,6 +94,16 @@ def test_a_sparse_checkout_still_gives_all_files(history, tmp_path):
     git(repo, "sparse-checkout", "set", "--no-cone", "nothing")
     assert not (repo / "app.py").exists()
     assert (write_version(repo, commits[0], tmp_path / "v") / "app.py").exists()
+
+
+def test_the_users_hooks_do_not_run(history, tmp_path):
+    repo, commits = history
+    hook = repo / ".git" / "hooks" / "post-index-change"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\ntouch '{(tmp_path / 'hook ran').as_posix()}'\n", newline="\n")
+    hook.chmod(0o755)
+    write_version(repo, commits[0], tmp_path / "v")
+    assert not (tmp_path / "hook ran").exists()
 
 
 def test_a_partial_copy_gets_its_files(history, tmp_path):
@@ -182,6 +195,91 @@ def test_each_question_is_searched_in_its_own_version(project, tmp_path):
     assert "two" in names and "one" not in names
 
 
+@pytest.fixture
+def linked(tmp_path, monkeypatch):
+    """A question whose answer, far.py, is linked to the best result but is not much like the question."""
+    repo = _new_repo(tmp_path / "linked")
+    near = "def near{0}():\n    pass\n"
+    commit = _commit(repo, "one", {
+        "start.py": "from far import helper\n\ndef start():\n    helper()\n", "far.py": "def helper():\n    pass\n",
+        **{f"near{n}.py": near.format(n) for n in range(25)}})
+
+    def embed(texts, **_):
+        rows = np.zeros((len(texts), 768), dtype=np.float32)
+        for row, text in zip(rows, texts):
+            # like the question: start most, then the 25 others, far.py a little less
+            row[0] = 1.0 if "def start" in text or "secret" in text else .88 if "helper" in text else .9
+            row[1] = np.sqrt(1 - row[0] ** 2)
+        return rows
+    monkeypatch.setattr(faiss_store, "embed_texts", embed)
+    for module in (embedding, faiss_store):
+        monkeypatch.setattr(module, "embed_query", lambda question: embed([question]))
+
+    def ask():
+        benchmark.run([Question("q", "linked", commit, 0, "secret", ["far.py"])], {"linked": repo},
+                      tmp_path / "r.jsonl")
+        return benchmark.read_rows(tmp_path / "r.jsonl")[0]
+    return ask
+
+
+def test_only_the_graph_method_uses_the_graph(linked):
+    found = linked()["found"]
+    assert "far.py" in {path for path, _ in found["B_hybrid"]}
+    assert "far.py" not in {path for path, _ in found["B_vec"]}
+
+
+def test_a_hidden_error_in_the_graph_part_is_not_a_result(linked, monkeypatch):
+    def fail(*_, **__):
+        raise RuntimeError("index broken")
+    monkeypatch.setattr(FaissVectorStore, "get_embedding_by_id", fail)
+    assert "index broken" in linked().get("error", "")
+
+
+def test_a_hidden_error_in_the_name_filter_is_not_a_result(project, tmp_path, monkeypatch):
+    def fail(*_, **__):
+        raise RuntimeError("index broken")
+    monkeypatch.setattr(FaissVectorStore, "get_ids_by_filter", fail)
+    question = _question(1, project[1][0])
+    question.text = "one in app.py"  # names a file, so that the filtered search runs too
+    row = _run(project, tmp_path / "r.jsonl", question)["q1"]
+    assert "index broken" in row.get("error", "")
+
+
+def test_a_broken_graphics_card_stops_the_run(project, tmp_path, monkeypatch):
+    def fail(*_, **__):
+        raise RuntimeError("CUDA error: out of memory")
+    monkeypatch.setattr(benchmark, "retrieve_all_pipelines", fail)
+    out = tmp_path / "r.jsonl"
+    with pytest.raises(SystemExit, match="same command again"):
+        _run(project, out, _question(1, project[1][0]), _question(2, project[1][1]))
+    assert [row["id"] for row in benchmark.read_rows(out)] == ["q1"]
+
+
+def test_a_failed_version_leaves_nothing_for_the_next(project, tmp_path, monkeypatch):
+    first, last = project[1]
+    real = benchmark.write_version
+
+    def half_done(repo, commit, folder):
+        code = real(repo, commit, folder)
+        if commit == first:
+            (code / "left.py").write_text(LINKED.format("left"))
+            raise RuntimeError("stopped halfway")
+        return code
+    monkeypatch.setattr(benchmark, "write_version", half_done)
+    rows = _run(project, tmp_path / "r.jsonl", _question(1, first), _question(2, last))
+    assert "error" in rows["q1"]
+    assert {path for path, _ in rows["q2"]["found"]["A"]} == {"app.py"}
+
+
+def test_two_runs_at_once_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(benchmark, "run", lambda *_: pytest.fail("ran beside another"))
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(benchmark, "LOCK_PORT", other.getsockname()[1])
+        with pytest.raises(SystemExit, match="already running"):
+            benchmark.main(["--cpu", "--out", str(tmp_path / "r.jsonl")])
+
+
 def test_a_question_on_the_code_as_it_is(project, tmp_path):
     (project[0] / "app.py").write_text(LINKED.format("mine"))
     row = _run(project, tmp_path / "r.jsonl", _question(1, ""))["q1"]
@@ -229,6 +327,7 @@ def test_no_question_text_in_the_results(project, tmp_path):
 def test_without_a_graphics_card_it_stops(monkeypatch, tmp_path):
     import torch
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(benchmark, "LOCK_PORT", 0)  # any free one: a real run may be going on
     ran = []
     monkeypatch.setattr(benchmark, "run", lambda *args: ran.append(args))
     with pytest.raises(SystemExit) as stopped:
@@ -256,8 +355,23 @@ def test_the_answer_comes_only_from_a_complete_run():
 
 
 def test_failed_questions_are_named_in_the_report():
-    text = benchmark.report(_rows(6, 0, 10, failed=1), total=17)
+    text = benchmark.report(_rows(6, 0, 13, failed=1), total=20)
     assert "clear difference: better" in text and "1 could not be run: broken0" in text
+
+
+def test_no_answer_when_many_questions_failed():
+    text = benchmark.report(_rows(6, 0, 34, failed=108), total=148)
+    assert "No answer yet: 108 of 148 questions could not be run" in text and "clear difference" not in text
+
+
+def test_both_methods_get_the_same_number_of_pieces():
+    row = _rows(0, 0, 1)[0]
+    row["found"]["B_vec"] = [["b.py", "g"]] * 8
+    row["found"]["B_hybrid"] = [["b.py", "g"]] * 8 + [["a.py", "f"]]
+    text = benchmark.report([row], total=1)
+    assert "(0 better, 0 worse" in text and "1 question" in text and "fewer than 10 pieces" in text
+    row["found"]["B_hybrid"].insert(0, ["a.py", "f"])
+    assert "(1 better, 0 worse" in benchmark.report([row], total=1)
 
 
 def test_only_the_first_ten_pieces_count():
@@ -481,6 +595,26 @@ def test_a_folder_inside_a_git_repo(package, capsys):
     assert run_selftest.main([]) == 0
     text = capsys.readouterr().out
     assert "Testing search on 10 past changes of pkg" in text and "could not" not in text
+
+
+def test_a_partial_copy_is_announced_before_git_downloads(package, tmp_path, monkeypatch, capsys):
+    _loaded(package, 12)
+    git(package, "config", "remote.origin.promisor", "true")
+    capsys.readouterr()
+    shown = []
+    monkeypatch.setattr(run_selftest, "pick_changes", lambda *_: shown.append(capsys.readouterr().out) or [])
+    run_selftest.main([])
+    assert "partial copy" in shown[0]
+
+
+def test_without_git_there_is_a_message(package, monkeypatch, capsys):
+    _loaded(package, 1)
+
+    def missing(*_, **__):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(run_selftest, "git", missing)
+    assert run_selftest.main([]) == 1
+    assert "git" in capsys.readouterr().out.splitlines()[-1]
 
 
 def test_not_a_git_repo(tmp_path, capsys):

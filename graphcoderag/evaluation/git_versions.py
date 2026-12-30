@@ -24,6 +24,7 @@ def write_version(repo, commit: str, folder) -> Path:
     # The settings switch off what a user may have set for their own checkout.
     git(repo, "-c", "gc.auto=0", "-c", "core.longpaths=true", "-c", "core.sparseCheckout=false",
         "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
+        "-c", f"core.hooksPath={folder / 'no-hooks'}",
         f"--work-tree={code}", "read-tree", "--reset", "-u", commit,
         env={"GIT_INDEX_FILE": str(folder / "index"), "GIT_LFS_SKIP_SMUDGE": "1"})
     return code

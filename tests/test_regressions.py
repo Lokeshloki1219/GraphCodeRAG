@@ -289,6 +289,19 @@ def test_a_crash_between_the_two_files_is_noticed(embedded, monkeypatch, old_for
     assert not _index().damaged and _index().count() == 2
 
 
+@pytest.mark.parametrize("damage", ["cut off", "no vectors"])
+def test_other_damaged_files_can_be_loaded_again(embedded, damage):
+    chunks, _ = _parse(TWO)
+    store = _index()
+    store.replace(chunks)
+    if damage == "cut off":
+        store.meta_path.write_bytes(store.meta_path.read_bytes()[:50])
+    else:
+        store.index_path.unlink()
+    assert _index().damaged and _index().search("q") == []
+    assert _index().replace(chunks) == (2, 0) and not _index().damaged
+
+
 def test_evaluation_embeds_changed_code_with_the_same_lines(embedded):
     from graphcoderag.evaluation.swebench_runner_v2 import _sync_store
     before, after = _parse(TWO)[0], _parse(TWO.replace("pass", "quit"))[0]
@@ -405,10 +418,12 @@ def test_a_failed_ingest_leaves_no_older_graph(ingested, monkeypatch):
 
 def test_status_and_graph_view_use_the_active_repos_graph(ingested):
     assert api.get_stats()["graph"] is True
-    assert {"source": "Runner.run", "target": "Runner.help", "type": "CALLS"} in api.get_graph()["edges"]
+    inside = api.get_map("app.py")
+    ids = {n["name"]: n["id"] for n in inside["nodes"]}
+    assert {"source": ids["Runner.run"], "target": ids["Runner.help"], "kind": "CALLS", "n": 1} in inside["links"]
     _graph(ingested[0], create=True).clear()
     assert api.get_stats()["graph"] is False
-    assert api.get_graph() == {"nodes": [], "edges": []}
+    assert api.get_map()["graph"] is False
 
 
 def test_a_damaged_graph_does_not_stop_search_or_loading(ingested):
@@ -453,7 +468,7 @@ def test_file_viewer_stays_inside_the_active_repo(ingested, tmp_path):
 
 
 def test_files_and_nodes_come_from_the_active_workspace(ingested):
-    assert [f["path"] for f in api.get_files()["files"]] == ["app.py"]
+    assert [f["id"] for f in api.get_map()["nodes"]] == ["app.py"]
     node = api.get_graph_node("Runner.run")
     assert "self.help()" in node["source_code"] and node["line_start"] == 7
 
