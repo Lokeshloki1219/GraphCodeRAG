@@ -85,6 +85,13 @@ def _allowed_folder(path: str) -> Path:
     return folder
 
 
+def _package_warning(folder) -> List[str]:
+    if not (Path(folder) / "__init__.py").is_file():
+        return []
+    return ["This folder is a Python package itself, so imports between its files may not be followed and uses can "
+            "be missing. Load the folder above it, unless this is the whole repository."]
+
+
 @mcp.tool(structured_output=False, annotations=ToolAnnotations(
     title="Load a Python repository", read_only_hint=False, destructive_hint=False, idempotent_hint=True,
     open_world_hint=False))
@@ -110,7 +117,7 @@ def load_repository(
         return "\n".join([
             f"Loaded {folder} as {faiss_store.cli_collection(str(folder))}",
             f"{_count(read, 'file')}, {_count(len(repo.chunks), 'piece')}, {_count(len(repo.links), 'link')}",
-            *failed])
+            *failed, *_package_warning(folder)])
 
 
 Repo = Annotated[str, Field(description=(
@@ -121,10 +128,11 @@ READS = {"read_only_hint": True, "open_world_hint": False}
 
 
 def _about(collection: str, file: str) -> str:
-    """First line of every answer. *file* is the one it comes from, written at the end of a load."""
+    """The start of every answer. *file* is the one it comes from, written at the end of a load."""
     written = (Path(faiss_store.FAISS_INDEX_DIR) / collection / file).stat().st_mtime
-    return (f"Repository: {collection}   {faiss_store._source(collection)}   "
-            f"loaded {datetime.fromtimestamp(written):%Y-%m-%d %H:%M}")
+    source = faiss_store._source(collection)
+    first = f"Repository: {collection}   {source}   loaded {datetime.fromtimestamp(written):%Y-%m-%d %H:%M}"
+    return "\n".join([first, *(_package_warning(source) if source else [])])
 
 
 @mcp.tool(structured_output=False, annotations=ToolAnnotations(title="Search code by meaning", **READS))

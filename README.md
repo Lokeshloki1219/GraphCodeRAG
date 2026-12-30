@@ -49,6 +49,7 @@ Links are followed exactly, across files: through imports, re-exports, `self`, `
 | LLM Judge        | Gemini 2.0 Flash Lite (cross-model evaluator)|
 | Frontend         | Vanilla JS + FastAPI (single-page app)        |
 | Backend          | FastAPI (REST API)                            |
+| AI coding tools  | MCP server (official Python SDK)              |
 
 ---
 
@@ -116,8 +117,50 @@ python -m graphcoderag.evaluation.benchmark --download    # once: at most 620 MB
 python -m graphcoderag.evaluation.benchmark
 
 # Run the fast tests (no model, no network)
-python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py tests/test_graph_store.py tests/test_cli.py tests/test_benchmark.py
+python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py tests/test_graph_store.py tests/test_cli.py tests/test_benchmark.py tests/test_mcp.py
 ```
+
+### Use it from an AI coding tool (MCP)
+
+`run_mcp.py` is an MCP server: it lets tools like Claude Code load a repository, search it and ask its code graph. It runs on your computer and needs no Ollama and no API key. Setup for Claude Code, once, for all your projects (use the full paths on your computer):
+
+```powershell
+claude mcp add --scope user graphcoderag -- C:\path\to\GraphCodeRAG\venv\Scripts\python.exe C:\path\to\GraphCodeRAG\run_mcp.py
+```
+
+On Linux or Mac, the first path ends in `venv/bin/python`. Start Claude Code again in a Python project and ask, for example: "Load this repository with graphcoderag. Who uses `Context.invoke`, and what would a change to it affect?"
+
+| Tool | What it does |
+|---|---|
+| `load_repository` | Loads a folder. Again after the code changed: only what changed is processed |
+| `search_code` | Finds the code that fits a question |
+| `find_callers` | Who calls, creates, decorates with or refers to a function or class? |
+| `find_impact` | What can a change to it affect, up to 3 steps away? |
+
+For other tools, put this in their MCP settings. The last line names the folder that holds your projects:
+
+```json
+{
+  "mcpServers": {
+    "graphcoderag": {
+      "command": "C:\\path\\to\\GraphCodeRAG\\venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\path\\to\\GraphCodeRAG\\run_mcp.py",
+        "C:\\path\\to\\your\\projects"
+      ]
+    }
+  }
+}
+```
+
+Good to know:
+
+- **Which folders can be loaded:** only those inside the folders named in the setup. If none is named, only the project that is open in Claude Code. Repositories you loaded before, also with `run_ingestion.py`, can always be asked about.
+- **Load the whole repository,** not the package folder inside it. Otherwise imports between its files are not followed and uses are missing.
+- **Answers describe the code as it was when it was loaded,** and start with that time. They come from the index, so ask for a new load after larger changes.
+- **The first search takes longer,** about 13 seconds on the test laptop, because the embedding model has to start. The very first one also downloads the model. Callers and impact do not need it.
+- **Large repositories without a graphics card:** Claude Code stops a call that shows no progress for 30 minutes. Load a repository with more than about 9,000 pieces of code with `run_ingestion.py` the first time.
+- **Test files are not loaded,** so uses in tests are not listed. Every answer about uses says so, and how many calls could not be resolved.
 
 **Coming from an older version?** Load your repositories again. Older loads have no graph file: the web app still searches them, but shows "No graph: load this repo again". The command line tools only see repositories loaded with this version.
 
@@ -175,6 +218,7 @@ GraphCodeRAG/
 │   ├── test_graph_store.py          # The SQLite graph file
 │   ├── test_cli.py                  # The command line tools
 │   ├── test_benchmark.py            # Benchmark, old versions and self-test
+│   ├── test_mcp.py                  # The MCP server
 │   ├── conftest.py                  # Settings for all tests
 │   ├── test_two_tier.py             # Parent/child chunks (needs the embedding model)
 │   ├── test_retrieval.py            # Live check (needs a loaded repo)
@@ -184,6 +228,7 @@ GraphCodeRAG/
 ├── run_ingestion.py                 # CLI: ingest a repository
 ├── run_query.py                     # CLI: questions, callers, impact
 ├── run_selftest.py                  # CLI: test search on your own past changes
+├── run_mcp.py                       # MCP server for AI coding tools
 └── requirements.txt                 # Python dependencies
 ```
 

@@ -133,6 +133,22 @@ def test_a_missing_folder(code):
     assert failed and "does not exist" in text
 
 
+def test_loading_a_package_instead_of_its_repo_is_pointed_out(code):
+    """Its files import each other from the folder above, so those links cannot be found."""
+    repo = _repo(code / "repo", {"app/__init__.py": "", "app/a.py": SOURCE, "app/b.py": "from app.a import help\nhelp()\n"})
+    inner = str(Path(repo) / "app")
+    for tool, question in (("load_repository", {"path": inner}), ("find_callers", {"name": "help"}),
+                           ("find_impact", {"name": "help"}), ("search_code", {"question": "help"})):
+        failed, text = call(tool, **question)
+        assert not failed and "Load the folder above it" in text
+    assert "Load the folder above it" not in call("load_repository", path=repo)[1]
+
+
+def test_copies_made_by_claude_code_are_not_loaded(code):
+    repo = _repo(code / "app", {"app.py": SOURCE, ".claude/worktrees/copy/app.py": SOURCE})
+    assert "1 file, 2 pieces" in call("load_repository", path=repo)[1]
+
+
 # ── Questions ──
 
 TOOLS = {
