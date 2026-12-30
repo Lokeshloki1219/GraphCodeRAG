@@ -35,7 +35,7 @@ FOLDERS: List[str] = []  # named on the command line
 _one_at_a_time = threading.Lock()
 
 MAX_CODE = 1500   # characters of each search result
-MAX_PLACES = 100  # in a list of callers or of what a change affects
+MAX_PLACES = 100  # in a list of callers, of what a change affects, or of definitions to choose from
 # The command line's advice, in the words of these tools
 ADVICE = {"Run run_ingestion.py first.": "Load one with load_repository.",
           "Load it again.": "Load it again with load_repository.",
@@ -61,7 +61,10 @@ def _working():
             text = str(error)
             for old, new in ADVICE.items():
                 text = text.replace(old, new)
-            raise ToolError(text) from error
+            lines = text.splitlines()  # a heading, then for example every definition with that name
+            if len(lines) > MAX_PLACES + 1:
+                lines[MAX_PLACES + 1:] = [f"  ... and {len(lines) - MAX_PLACES - 1:,} more"]
+            raise ToolError("\n".join(lines)) from error
 
 
 def _allowed_folder(path: str) -> Path:
@@ -123,7 +126,8 @@ def load_repository(
 Repo = Annotated[str, Field(description=(
     "Name of the loaded repository. Leave it out when only one is loaded; with several, the error lists them."))]
 Name = Annotated[str, Field(min_length=1, description=(
-    "Function or class: echo, Context.invoke for a method, or utils.py:echo when several files define it"))]
+    "Function or class: echo, Context.invoke for a method, or utils.py:echo when several files define it "
+    "(with its path inside the repository, not the full path)"))]
 READS = {"read_only_hint": True, "open_world_hint": False}
 
 

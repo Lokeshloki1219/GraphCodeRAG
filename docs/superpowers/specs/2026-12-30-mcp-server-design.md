@@ -133,6 +133,14 @@ also from the command line, can always be asked about.
   output and turns its "exit" on a failure into an error message.
 - `requirements.txt`: `mcp>=2.3,<3`.
 
+Added while building, after the first real try:
+
+- Folders named `.claude` are skipped, on the command line and the website too. Claude Code keeps whole copies of a
+  repo there, and every function would be found twice.
+- Loading a package folder instead of the repo around it loses the imports between its files: `GraphStore` had 0 users
+  that way and 7 when the whole repo was loaded. Loading and every answer now point this out.
+- The list of definitions to choose from is cut at 100 as well.
+
 ## 10. Installing it
 
 The project's Python needs the SDK. A trial run (nothing was installed) shows that this adds 9 small

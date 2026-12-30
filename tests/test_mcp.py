@@ -267,6 +267,14 @@ def test_unknown_and_unclear_names(loaded):
     assert "main pkg/app.py:7" in _lines(call("find_callers", name="app.py:start")[1])
 
 
+def test_a_long_list_of_definitions_is_cut_and_counted(code):
+    source = "\n".join(f"class C{i}:\n    def go(self):\n        pass\n" for i in range(120))
+    call("load_repository", path=_repo(code / "app", {"app.py": source}))
+    failed, text = call("find_callers", name="go")
+    assert failed and "Several definitions" in text
+    assert text.count("app.py:C") == run_mcp.MAX_PLACES and _lines(text)[-1] == "... and 20 more"
+
+
 def _folder(repo):
     return Path(faiss_store.FAISS_INDEX_DIR) / cli_collection(repo)
 

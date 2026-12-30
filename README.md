@@ -122,7 +122,7 @@ python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py
 
 ### Use it from an AI coding tool (MCP)
 
-`run_mcp.py` is an MCP server: it lets tools like Claude Code load a repository, search it and ask its code graph. It runs on your computer and needs no Ollama and no API key. Setup for Claude Code, once, for all your projects (use the full paths on your computer):
+`run_mcp.py` is an MCP server: it lets tools like Claude Code load a repository, search it and ask its code graph. It runs on your computer and needs no Ollama and no API key. The code it finds is given to your AI tool, which sends it to its provider like any other file it reads. Setup for Claude Code, once, for all your projects (use the full paths on your computer):
 
 ```powershell
 claude mcp add --scope user graphcoderag -- C:\path\to\GraphCodeRAG\venv\Scripts\python.exe C:\path\to\GraphCodeRAG\run_mcp.py
