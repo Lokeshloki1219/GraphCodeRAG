@@ -85,25 +85,25 @@ def _sync_store(col: str, chunks: list):
     P(f"  FAISS[{col}]: embedded {new} pieces, kept {kept}")
 
 
-def ensure_baseline_ingested(repo_key: str) -> str:
+def ensure_baseline_ingested(repo_key: str, path: str = None) -> str:
     """Index the repo with character chunking (Pipeline A)."""
     from graphcoderag.evaluation.baseline_rag import BaselineRAG
     col = f"baseline_{repo_key}_faiss"
-    chunks = BaselineRAG(chunk_size=512, chunk_overlap=50).scan_and_chunk(REPOS[repo_key]["path"])
+    chunks = BaselineRAG(chunk_size=512, chunk_overlap=50).scan_and_chunk(path or REPOS[repo_key]["path"])
     P(f"  [A] {len(chunks)} character chunks")
     _sync_store(col, chunks)
     return col
 
 
-def ensure_ast_ingested(repo_key: str) -> str:
+def ensure_ast_ingested(repo_key: str, path: str = None) -> str:
     """Index the repo with AST chunking and store its graph (Pipeline B)."""
     from graphcoderag.ingestion.pipeline import parse_repository
     from graphcoderag.storage.graph_store import GraphStore
 
     col = f"swebench_{repo_key}_faiss"
-    repo = parse_repository(REPOS[repo_key]["path"])
-    for path, error in repo.failed:
-        P(f"  [B] Skipped {path}: {error}")
+    repo = parse_repository(path or REPOS[repo_key]["path"])
+    for file, error in repo.failed:
+        P(f"  [B] Skipped {file}: {error}")
     P(f"  [B] {len(repo.files)} Python files, {len(repo.chunks)} AST chunks, {len(repo.links)} links")
     if not repo.links:
         raise RuntimeError(f"No links in {repo_key}; hybrid results would be vector-only")

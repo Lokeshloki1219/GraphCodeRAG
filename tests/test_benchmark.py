@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from graphcoderag.evaluation import benchmark
 from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
-from graphcoderag.evaluation.questions import clean_texts, load_questions
+from graphcoderag.evaluation.questions import Question, clean_texts, load_questions
 
 pytestmark = pytest.mark.usefixtures("sandbox")
 
@@ -137,3 +138,122 @@ def test_right_means_every_changed_file():
     (4, 0, .125), (6, 0, .03125), (15, 5, .0414), (5, 15, .0414), (3, 3, 1), (0, 0, 1)])
 def test_sign_test(better, worse, p):
     assert sign_test(better, worse) == pytest.approx(p, abs=1e-4)
+
+
+# ── The benchmark ──
+
+LINKED = "def helper():\n    pass\n\ndef {}():\n    helper()\n"
+
+
+@pytest.fixture
+def project(tmp_path):
+    """Two versions with links: gone.py exists only in the first."""
+    repo = _new_repo(tmp_path / "project")
+    return repo, [
+        _commit(repo, "one", {"app.py": LINKED.format("one"), "gone.py": LINKED.format("gone")}),
+        _commit(repo, "two", {"app.py": LINKED.format("two"), "gone.py": None}),
+    ]
+
+
+def _question(number, commit, files=("app.py",)):
+    return Question(f"q{number}", "project", commit, number, f"secret question {number}", list(files))
+
+
+def _run(project, out, *questions):
+    benchmark.run(list(questions), {"project": project[0]}, out)
+    return {row["id"]: row for row in benchmark.read_rows(out)}
+
+
+def test_each_question_is_searched_in_its_own_version(project, tmp_path):
+    first, last = project[1]
+    # Newest first: the run sorts by date
+    rows = _run(project, tmp_path / "r.jsonl", _question(2, last), _question(1, first, ["gone.py"]))
+    for method in ("A", "B_vec", "B_hybrid"):
+        assert {path for path, _ in rows["q1"]["found"][method]} == {"app.py", "gone.py"}
+        assert {path for path, _ in rows["q2"]["found"][method]} == {"app.py"}
+    names = {name for _, name in rows["q2"]["found"]["B_hybrid"]}
+    assert "two" in names and "one" not in names
+
+
+def test_a_question_on_the_code_as_it_is(project, tmp_path):
+    (project[0] / "app.py").write_text(LINKED.format("mine"))
+    row = _run(project, tmp_path / "r.jsonl", _question(1, ""))["q1"]
+    assert "mine" in {name for _, name in row["found"]["B_vec"]}
+
+
+def test_a_stopped_run_continues(project, tmp_path):
+    out, (first, last) = tmp_path / "r.jsonl", project[1]
+    _run(project, out, _question(1, first))
+    before = out.read_text()
+    with open(out, "a") as f:
+        f.write('{"id": "q2", "rep')  # stopped while writing
+    assert set(_run(project, out, _question(1, first), _question(2, last))) == {"q1", "q2"}
+    assert out.read_text().startswith(before)
+    assert len(benchmark.read_rows(out)) == 2
+
+
+def test_a_failed_question_is_listed_and_tried_again(project, tmp_path):
+    out, (first, last) = tmp_path / "r.jsonl", project[1]
+    rows = _run(project, out, _question(1, "0" * 40), _question(2, last))
+    assert "error" in rows["q1"] and "found" in rows["q2"]
+    rows = _run(project, out, _question(1, first), _question(2, last))
+    assert "error" not in rows["q1"] and len(rows) == 2
+
+
+def test_an_answer_outside_the_version_is_an_error(project, tmp_path):
+    row = _run(project, tmp_path / "r.jsonl", _question(1, project[1][1], ["gone.py"]))["q1"]
+    assert "gone.py" in row["error"]
+
+
+def test_results_of_other_code_are_not_mixed(project, tmp_path, monkeypatch):
+    out = tmp_path / "r.jsonl"
+    _run(project, out, _question(1, project[1][0]))
+    monkeypatch.setattr(benchmark, "_code_id", lambda: "changed")
+    with pytest.raises(SystemExit) as stopped:
+        _run(project, out, _question(2, project[1][1]))
+    assert str(out) in str(stopped.value) and "--out" in str(stopped.value)
+
+
+def test_no_question_text_in_the_results(project, tmp_path):
+    _run(project, tmp_path / "r.jsonl", _question(1, project[1][0]), _question(2, "0" * 40))
+    assert "secret" not in (tmp_path / "r.jsonl").read_text()
+
+
+def test_without_a_graphics_card_it_stops(monkeypatch, tmp_path):
+    import torch
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    ran = []
+    monkeypatch.setattr(benchmark, "run", lambda *args: ran.append(args))
+    with pytest.raises(SystemExit) as stopped:
+        benchmark.main(["--out", str(tmp_path / "r.jsonl")])
+    assert "venv/Scripts/python.exe" in str(stopped.value) and "--cpu" in str(stopped.value) and not ran
+    benchmark.main(["--cpu", "--out", str(tmp_path / "r.jsonl")])
+    assert ran
+
+
+def _rows(only_graph, only_code, both, failed=0):
+    right, wrong = [["a.py", "f"]], [["b.py", "g"]]
+    kinds = [(wrong, right)] * only_graph + [(right, wrong)] * only_code + [(right, right)] * both
+    rows = [{"id": f"q{i}", "repo": "project", "commit": "", "wanted": {"files": ["a.py"], "functions": ["a.py:f"]},
+             "found": {"A": wrong, "B_vec": code, "B_hybrid": graph}} for i, (code, graph) in enumerate(kinds)]
+    return rows + [{"id": f"broken{i}", "repo": "project", "error": "git"} for i in range(failed)]
+
+
+def test_the_answer_comes_only_from_a_complete_run():
+    text = benchmark.report(_rows(6, 0, 10), total=16)
+    assert "clear difference: better with the graph (6 better, 0 worse, p = 0.031)" in text
+    assert "no clear difference (4 better, 0 worse, p = 0.125)" in benchmark.report(_rows(4, 0, 10), total=14)
+    assert "clear difference: worse with the graph" in benchmark.report(_rows(0, 6, 10), total=16)
+    text = benchmark.report(_rows(6, 0, 10), total=148)
+    assert "No answer yet: 16 of 148 questions" in text and "clear difference" not in text
+
+
+def test_failed_questions_are_named_in_the_report():
+    text = benchmark.report(_rows(6, 0, 10, failed=1), total=17)
+    assert "clear difference: better" in text and "1 could not be run: broken0" in text
+
+
+def test_only_the_first_ten_pieces_count():
+    row = _rows(0, 0, 1)[0]
+    row["found"]["B_hybrid"] = [["b.py", "g"]] * 10 + [["a.py", "f"]]
+    assert "(0 better, 1 worse" in benchmark.report([row], total=1)
