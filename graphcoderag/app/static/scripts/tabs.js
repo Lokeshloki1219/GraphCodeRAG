@@ -1,50 +1,93 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — Tab Bar
-   ═══════════════════════════════════════════════════════════ */
+/* The stage: whether Map, Code or Results is showing, and which panels are open.
+   The view is kept in the address. */
 
-const Tabs = {
+const Stage = {
+  views: ['map', 'code', 'results'],
+  current: 'map',
+
   init() {
-    Events.on('workspaces:loaded', (workspaces) => this.render(workspaces));
-    Events.on('workspace:activated', (id) => this.setActive(id));
+    this.views.forEach(v => $(`tab-${v}`).addEventListener('click', () => this.show(v)));
+    $('views').addEventListener('keydown', (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      const views = this.views.filter(v => $(`tab-${v}`).offsetParent);
+      const next = views[(views.indexOf(this.current) + step + views.length) % views.length];
+      this.show(next);
+      $(`tab-${next}`).focus();
+    });
+    window.addEventListener('hashchange', () => this._fromAddress());
+
+    $('btn-files').addEventListener('click', () => this.toggleFiles());
+    $('files').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !compact()) { this.toggleFiles(false); $('btn-files').focus(); }
+    });
+    $('btn-tall').addEventListener('click', () => {
+      const tall = $('ask').classList.toggle('tall');
+      $('btn-tall').setAttribute('aria-expanded', tall);
+      Events.emit('layout:changed');
+    });
+
+    $('panes').addEventListener('click', (e) => {
+      const { pane, view } = e.target.closest('button')?.dataset || {};
+      if (view) this.show(view); else if (pane) this.pane(pane);
+    });
+    this._fromAddress();
+    this._bar();
   },
 
-  render(workspaces) {
-    const container = document.getElementById('tabs-container');
-    const plus = document.getElementById('btn-tab');
-    // Remove existing tabs (keep the + button)
-    container.querySelectorAll('.tab').forEach(t => t.remove());
-
-    const activeWs = workspaces.filter(w => w.status === 'active');
-    activeWs.forEach(w => {
-      const tab = document.createElement('div');
-      tab.className = `tab ${w.id === AppState.activeWorkspaceId ? 'active' : ''}`;
-      tab.dataset.id = w.id;
-      tab.innerHTML = `
-        <div class="tab-dot" style="background:${w.color || '#7c3aed'}"></div>
-        <span class="tab-name">${escapeHTML(w.repo)}</span>
-        <span class="tab-branch">${escapeHTML(w.branch || 'main')}</span>
-        <span class="tab-close">&times;</span>`;
-      container.insertBefore(tab, plus);
-
-      // Tab click → switch workspace
-      tab.addEventListener('click', (e) => {
-        if (e.target.classList.contains('tab-close')) {
-          Events.emit('workspace:close', w.id);
-          return;
-        }
-        Events.emit('workspace:switch', w.id);
-      });
-    });
+  _fromAddress() {
+    const view = location.hash.slice(1);
+    if (this.views.includes(view) && view !== this.current) this.show(view);
   },
 
-  setActive(id) {
-    document.querySelectorAll('.tab').forEach(t => {
-      t.classList.toggle('active', t.dataset.id === id);
-    });
-    // Update branch display
-    const ws = AppState.workspaces.find(w => w.id === id);
-    if (ws) {
-      document.getElementById('branch-name').textContent = ws.branch || 'main';
+  /** `from` is a point on the screen {x, y} for the view to grow out of */
+  show(view, from) {
+    this.pane('stage');
+    if (view === this.current) return;
+    this.current = document.body.dataset.view = view;
+    for (const v of this.views) {
+      const on = v === view;
+      $(`tab-${v}`).setAttribute('aria-selected', on);
+      $(`tab-${v}`).tabIndex = on ? 0 : -1;
+      if (v !== 'map') $(`view-${v}`).hidden = !on;  // the map stays behind the others
     }
+    const el = $(`view-${view}`);
+    el.classList.toggle('from-map', !!from);
+    if (from) {
+      const box = el.getBoundingClientRect();
+      el.style.setProperty('--x', `${from.x - box.x}px`);
+      el.style.setProperty('--y', `${from.y - box.y}px`);
+    }
+    // The map cannot keep the focus while it is covered
+    if (view !== 'map' && $('view-map').contains(document.activeElement)) el.querySelector('[tabindex]')?.focus({ preventScroll: true });
+    $('view-map').inert = view !== 'map';
+    history.replaceState(null, '', `#${view}`);
+    this._bar();
+    Events.emit('stage:shown', view);
+  },
+
+  /** Room for the list of files or the card of a file, not for both */
+  narrow() { return innerWidth < 1440 && !compact(); },
+
+  toggleFiles(open = $('shell').classList.contains('no-files')) {
+    if (open === !$('shell').classList.contains('no-files')) return;
+    if (open && this.narrow()) Graph.select(null);
+    $('shell').classList.toggle('no-files', !open);
+    $('btn-files').setAttribute('aria-expanded', open);
+    Events.emit('layout:changed');
+  },
+
+  /** Small screens show one panel at a time: ask, files, or the stage alone */
+  pane(name) {
+    if (document.body.dataset.pane === name) return;
+    document.body.dataset.pane = name;
+    this._bar();
+    Events.emit('layout:changed');
+  },
+
+  _bar() {
+    const { pane, view } = document.body.dataset;
+    document.querySelectorAll('#panes button').forEach(b =>
+      b.setAttribute('aria-pressed', b.dataset.pane ? b.dataset.pane === pane : pane === 'stage' && b.dataset.view === view));
   },
 };

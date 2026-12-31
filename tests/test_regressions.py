@@ -385,7 +385,7 @@ def test_ingest_fills_the_index_that_chat_reads(ingested, monkeypatch):
     monkeypatch.setattr(LLMGenerator, "__init__", lambda self: None)
     monkeypatch.setattr(LLMGenerator, "generate", lambda self, q, results: f"{len(results)} chunks")
     answer = api._run_query("Runner", wm.get_active())
-    assert answer["trace"]["merged_count"] > 0
+    assert answer["trace"]["sources"]
 
 
 def test_ingesting_again_replaces_old_code(ingested):
@@ -418,10 +418,12 @@ def test_a_failed_ingest_leaves_no_older_graph(ingested, monkeypatch):
 
 def test_status_and_graph_view_use_the_active_repos_graph(ingested):
     assert api.get_stats()["graph"] is True
-    assert {"source": "Runner.run", "target": "Runner.help", "type": "CALLS"} in api.get_graph()["edges"]
+    inside = api.get_map("app.py")
+    ids = {n["name"]: n["id"] for n in inside["nodes"]}
+    assert {"source": ids["Runner.run"], "target": ids["Runner.help"], "kind": "CALLS", "n": 1} in inside["links"]
     _graph(ingested[0], create=True).clear()
     assert api.get_stats()["graph"] is False
-    assert api.get_graph() == {"nodes": [], "edges": []}
+    assert api.get_map()["graph"] is False
 
 
 def test_a_damaged_graph_does_not_stop_search_or_loading(ingested):
@@ -466,7 +468,7 @@ def test_file_viewer_stays_inside_the_active_repo(ingested, tmp_path):
 
 
 def test_files_and_nodes_come_from_the_active_workspace(ingested):
-    assert [f["path"] for f in api.get_files()["files"]] == ["app.py"]
+    assert [f["id"] for f in api.get_map()["nodes"]] == ["app.py"]
     node = api.get_graph_node("Runner.run")
     assert "self.help()" in node["source_code"] and node["line_start"] == 7
 
@@ -484,7 +486,7 @@ def test_reply_is_saved_to_the_workspace_that_asked(ingested, monkeypatch):
     wm, _ = ingested
     asked = wm.get_active()
 
-    def switch_while_answering(query, workspace, mode):
+    def switch_while_answering(query, workspace):
         wm.create_workspace("other")
         return {"role": "assistant", "content": "answer"}
     monkeypatch.setattr(api, "_run_query", switch_while_answering)
@@ -511,10 +513,6 @@ def test_settings_are_saved_applied_and_checked(tmp_path, monkeypatch):
     with pytest.raises(HTTPException):
         api.update_settings(api.SettingsUpdate(use_local_llm=True, local_llm_model="x\nOTHER=evil"), local)
     assert "evil" not in env.read_text()
-
-
-def test_evaluation_panel_counts_the_cases():
-    assert all(r["instances"] == 15 for r in api.get_evaluation()["per_repo"])
 
 
 # ── Frontend ──

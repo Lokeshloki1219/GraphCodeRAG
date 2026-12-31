@@ -2,292 +2,255 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>GraphCodeRAG — AST-Aware Developer Assistant</title>
-<meta name="description" content="GraphCodeRAG: AI-powered code assistant with hybrid retrieval using AST-aware knowledge graphs and vector search.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GraphCodeRAG</title>
+<meta name="description" content="A map of a Python repository: what each file uses, what uses it, and where an answer came from.">
+<meta name="theme-color" content="#d9e7ec">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23d9e7ec'/%3E%3Cpath d='M7 17C7 10 17 14 17 7' fill='none' stroke='%2317263c' stroke-width='2'/%3E%3Ccircle cx='7' cy='17' r='3' fill='%23fff' stroke='%2317263c' stroke-width='2'/%3E%3Ccircle cx='17' cy='7' r='4' fill='%23d42a1e'/%3E%3C/svg%3E">
 
-<!-- Fonts -->
-<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..600&display=swap" rel="stylesheet">
 
-<!-- Libraries -->
-<script src="https://d3js.org/d3.v7.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js"></script>
-
-<!-- Design System CSS -->
 <link rel="stylesheet" href="/static/styles/variables.css">
 <link rel="stylesheet" href="/static/styles/layout.css">
 <link rel="stylesheet" href="/static/styles/components.css">
 <link rel="stylesheet" href="/static/styles/graph.css">
 <link rel="stylesheet" href="/static/styles/code.css">
 <link rel="stylesheet" href="/static/styles/chat.css">
+
+<script defer src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 </head>
-<body>
+<body data-pane="ask" data-view="map">
 
-<!-- ═══ Activity Bar ═══ -->
-<div class="activity-bar">
-  <div class="ab-logo">G</div>
-  <div class="ab-icon active" data-tip="Explorer" data-panel="explorer" id="btn-sb">&#9776;</div>
-  <div class="ab-icon" data-tip="Search" data-panel="search" id="ab-search">&#128269;</div>
-  <div class="ab-icon" data-tip="Graph" id="ab-graph">&#9672;</div>
-  <div class="ab-divider"></div>
-  <div class="ab-icon" data-tip="Evaluation" id="ab-eval">&#128202;</div>
-  <div class="ab-icon" data-tip="Ingest" id="ab-ingest">&#8615;</div>
-  <div class="ab-spacer"></div>
-  <div class="ab-icon" data-tip="History" id="ab-history">&#128337;<div class="badge"></div></div>
-  <div class="ab-icon" data-tip="Settings" id="ab-settings">&#9881;</div>
-</div>
+<!-- Icons: Lucide (ISC licence), one size and one stroke -->
+<svg hidden>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></symbol>
+  <symbol id="i-results" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 15c0-6 12-3 12-6"/></symbol>
+  <symbol id="i-ask" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/></symbol>
+</svg>
 
-<!-- ═══ Sidebar ═══ -->
-<div class="sidebar" id="sidebar">
-  <div class="sb-header">
-    <span class="sb-title">Workspaces</span>
-    <button class="sb-add" id="btn-new" aria-label="Add repository">+</button>
-  </div>
-  <div class="sb-section">Active Sessions</div>
-  <div class="sb-cards" id="sb-cards">
-    <!-- Populated by sidebar.js -->
-  </div>
-</div>
-
-<!-- ═══ Main Area ═══ -->
-<div class="main">
-  <!-- Top Bar -->
-  <div class="topbar">
-    <div class="tabs" id="tabs-container">
-      <!-- Populated by tabs.js -->
-      <div class="tab-plus" id="btn-tab" aria-label="Add tab">+</div>
-    </div>
-    <div class="topbar-controls">
-      <div class="branch-btn" id="branch-btn">&#9095; <span id="branch-name">main</span> <span style="font-size:8px;color:var(--text-4)">&#9660;</span></div>
-      <div class="status-pill" id="status-pill"><div class="status-dot"></div> <span id="status-text">Connecting...</span></div>
-    </div>
+<header class="bar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+      <path class="logo-line" d="M6 18C6 9 18 15 18 6" pathLength="1"/>
+      <circle class="logo-start" cx="6" cy="18" r="3.8"/>
+      <circle class="logo-end" cx="18" cy="6" r="4.6"/>
+    </svg>
+    <span class="brand-name">GraphCodeRAG</span>
   </div>
 
-  <!-- Workspace -->
-  <div class="workspace">
-    <!-- File Explorer -->
-    <div class="panel-left">
-      <div class="stats-row">
-        <div class="stat-box"><div class="stat-val" id="stat-chunks" style="color:var(--purple)">—</div><div class="stat-label">Chunks</div></div>
-        <div class="stat-box"><div class="stat-val" id="stat-funcs" style="color:var(--blue)">—</div><div class="stat-label">Funcs</div></div>
-        <div class="stat-box"><div class="stat-val" id="stat-edges" style="color:var(--green)">—</div><div class="stat-label">Edges</div></div>
-        <div class="stat-box"><div class="stat-val" id="stat-classes" style="color:var(--amber)">—</div><div class="stat-label">Classes</div></div>
-      </div>
-      <div class="file-header">Files <span id="file-count">0</span></div>
-      <div class="file-search"><input placeholder="Search files..." id="fsearch"/></div>
-      <div class="file-list" id="flist">
-        <!-- Populated by files.js -->
-      </div>
-    </div>
-
-    <!-- Center Panel = Code Viewer (full height) -->
-    <div class="panel-center">
-      <div class="code-pane" style="flex:1">
-        <div class="code-header">
-          <div class="code-header-left">
-            <span class="cp-badge cp-cls" id="code-badge">—</span>
-            <span class="cp-path" id="code-path">No file selected</span>
-            <span class="cp-lines" id="code-lines"></span>
-          </div>
-          <span class="code-sel" id="code-sel"></span>
-        </div>
-        <div class="code-body" id="code-body">
-          <div class="code-empty">Select a node or file to view code</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Chat Panel -->
-    <div class="panel-right">
-      <div class="chat-head">
-        <div class="chat-head-left"><div class="chat-av">G</div> AI Assistant</div>
-        <div class="mode-toggle" id="mode-toggle">
-          <div class="mode-opt on" data-mode="hybrid">Hybrid</div>
-          <div class="mode-opt" data-mode="vector">Vector</div>
-          <div class="mode-opt" data-mode="graph">Graph</div>
-        </div>
-      </div>
-
-      <div class="chat-msgs" id="chat-msgs">
-        <!-- Populated by chat.js -->
-      </div>
-
-      <div class="chat-input-area">
-        <div class="chat-ctx" id="chat-ctx">
-          <span class="ctx-label">Context:</span>
-          <!-- Context chips added dynamically -->
-        </div>
-        <div class="demo-controls" style="margin-bottom: 8px; display: flex; justify-content: flex-end;">
-          <button id="btn-demo-mode" style="background: var(--purple-dim); color: var(--purple); border: 1px solid var(--purple); padding: 4px 10px; border-radius: 4px; font-size: 11px; cursor: pointer; transition: all 0.2s;">
-            ⚡ Load SWE-bench Demo
-          </button>
-        </div>
-        <div class="chat-box">
-          <textarea placeholder="Ask about the codebase..." rows="1" id="cinput"></textarea>
-          <button class="chat-send" id="btn-send" aria-label="Send message">&#10148;</button>
-        </div>
-        <div class="chat-hint">Enter to send &middot; Shift+Enter for newline &middot; @file to add context</div>
-      </div>
-    </div>
+  <button class="pill repo-btn" id="repo-btn" popovertarget="repo-menu" aria-haspopup="true">
+    <span class="repo-btn-name" id="repo-name">No repository</span>
+    <span class="repo-btn-branch" id="branch-name"></span>
+    <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+  </button>
+  <div class="repo-menu" id="repo-menu" popover>
+    <div id="repo-list"></div>
+    <button class="menu-add" id="btn-new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Load a repository</button>
   </div>
-</div>
 
-<!-- ═══ Add Repository Modal ═══ -->
-<div class="modal-overlay" id="modal">
-  <div class="modal">
-    <div class="modal-head"><h3>Add Repository</h3><span class="modal-x" id="btn-mx">&times;</span></div>
-    <div class="modal-body">
-      <div class="modal-tabs" id="modal-tabs">
-        <div class="modal-tab active" data-src="url">GitHub URL</div>
-        <div class="modal-tab" data-src="local">Local Path</div>
-      </div>
-      <div class="modal-field">
-        <div class="modal-label">Repository URL</div>
-        <input class="modal-input" id="input-repo" placeholder="https://github.com/owner/repo"/>
-        <div class="modal-hint">Supports any public GitHub repository</div>
-      </div>
-      <div class="modal-field">
-        <div class="modal-label">Branch (optional)</div>
-        <input class="modal-input" id="input-branch" placeholder="default branch"/>
-        <div class="modal-hint">Leave empty to use the default branch</div>
-      </div>
-      <div class="ingest-prog" id="iprog">
-        <div class="prog-bar"><div class="prog-fill" id="pfill"></div></div>
-        <div id="psteps">
-          <div class="prog-step"><span class="check">&#9675;</span> Cloning repository</div>
-          <div class="prog-step"><span class="check">&#9675;</span> Scanning Python files</div>
-          <div class="prog-step"><span class="check">&#9675;</span> Parsing AST with Tree-sitter</div>
-          <div class="prog-step"><span class="check">&#9675;</span> Building knowledge graph</div>
-          <div class="prog-step"><span class="check">&#9675;</span> Generating embeddings</div>
-        </div>
-      </div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn-ghost" id="btn-cancel">Cancel</button>
-      <button class="btn-primary" id="btn-ingest">Ingest Repository</button>
-    </div>
+  <button class="pill files-btn" id="btn-files" aria-expanded="false" aria-controls="files"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>Files</button>
+
+  <div class="pill seg views" id="views" role="tablist" aria-label="View">
+    <button role="tab" id="tab-map" aria-controls="view-map" aria-selected="true">Map</button>
+    <button role="tab" id="tab-code" aria-controls="view-code" aria-selected="false" tabindex="-1">Code</button>
+    <button role="tab" id="tab-results" aria-controls="view-results" aria-selected="false" tabindex="-1">Results</button>
+    <span class="seg-thumb" aria-hidden="true"></span>
   </div>
-</div>
 
-<!-- Toast Container -->
-<div class="toast-container" id="toasts"></div>
+  <button class="pill search-btn" id="btn-search" aria-label="Search the code by meaning" title="Search the code (Ctrl K)">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+    <span>Search the code</span>
+    <kbd>Ctrl K</kbd>
+  </button>
+  <button class="pill square" id="btn-settings" aria-label="Settings" title="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+</header>
 
-<!-- ═══ Graph Overlay Panel ═══ -->
-<div class="graph-overlay" id="graph-overlay" style="display:none">
-  <div class="graph-panel">
-    <div class="graph-panel-header">
-      <span class="graph-title">&#9672; Knowledge Graph</span>
-      <div class="graph-filter" id="graph-filter">
-        <div class="gf-opt on" data-f="all">All</div>
-        <div class="gf-opt" data-f="call">Calls</div>
-        <div class="gf-opt" data-f="import">Imports</div>
-        <div class="gf-opt" data-f="contain">Contains</div>
-        <div class="gf-opt" data-f="inherit">Inherits</div>
-        <div class="gf-opt" data-f="create">Instantiates</div>
-        <div class="gf-opt" data-f="decorate">Decorates</div>
-        <div class="gf-opt" data-f="reference">References</div>
+<main class="shell no-files" id="shell">
+  <!-- Stage: the map fills the window, code and results lie over it -->
+  <section class="stage" id="stage" aria-label="Workspace">
+    <div class="view" id="view-map" role="tabpanel" aria-labelledby="tab-map">
+      <div class="map-area" id="map-area"></div>
+      <div class="map-top">
+        <div class="map-title" id="map-title"></div>
+        <p class="status" id="status" role="status"></p>
+        <p class="sr-only" id="chosen" role="status"></p>
       </div>
-      <div style="flex:1"></div>
-      <div class="graph-toolbar">
-        <div class="g-btn" id="g-zoom-in">+</div>
-        <div class="g-btn" id="g-zoom-out">&minus;</div>
-        <div class="g-btn" id="g-reset">&#8634;</div>
+      <div class="map-tools">
+        <select class="kinds" id="kinds" aria-label="Show one kind of link" hidden></select>
+        <button class="icon-btn" id="g-zoom-out" aria-label="Zoom out" title="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button>
+        <button class="icon-btn" id="g-zoom-in" aria-label="Zoom in" title="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button class="icon-btn" id="g-reset" aria-label="Show the whole map" title="Show the whole map"><svg class="icon" aria-hidden="true"><use href="#i-fit"/></svg></button>
       </div>
-      <button class="eval-close" id="graph-close">&times;</button>
+      <div class="map-cards">
+        <div class="map-card route-key" id="route-key" aria-live="polite" hidden></div>
+        <div class="map-card" id="inspector" hidden></div>
+      </div>
+      <div class="map-note" id="map-note" hidden></div>
     </div>
-    <div class="graph-area" id="graph-area">
-      <!-- D3.js renders SVG here -->
-      <div class="graph-legend">
-        <div class="leg-item"><div class="leg-dot" style="background:#3b82f6"></div> Function</div>
-        <div class="leg-item"><div class="leg-dot" style="background:#7c3aed"></div> Class</div>
-        <div class="leg-item"><div class="leg-dot" style="background:#22c55e"></div> Module</div>
-        <div class="leg-item"><div class="leg-line" style="background:#60a5fa"></div> Calls</div>
-        <div class="leg-item"><div class="leg-line" style="background:#4ade80;height:0;border-top:2px dashed #4ade80"></div> Imports</div>
-        <div class="leg-item"><div class="leg-line" style="background:#c084fc"></div> Contains</div>
-      </div>
+
+    <div class="view panel" id="view-code" role="tabpanel" aria-labelledby="tab-code" hidden>
+      <div class="code-title" id="code-title"></div>
+      <div class="code-body" id="code-body" tabindex="0" aria-label="Source code"></div>
     </div>
+
+    <div class="view panel" id="view-results" role="tabpanel" aria-labelledby="tab-results" hidden>
+      <div class="results" id="results-body"></div>
+    </div>
+  </section>
+
+  <!-- First screen, while no repository is open -->
+  <section class="hello" id="hello" aria-labelledby="hello-title" hidden>
+    <h1 id="hello-title">See who uses what, before you change it</h1>
+    <p>Load a Python repository and get a map of its files: what each one uses, and what uses it. Then ask questions, and see the code behind every answer.</p>
+    <form class="hello-load" id="hello-form" novalidate>
+      <input id="hello-repo" placeholder="https://github.com/pallets/click" aria-label="Git address, or a folder on this computer" autocomplete="off" spellcheck="false" aria-describedby="hello-error">
+      <button class="btn btn-main">Draw the map</button>
+    </form>
+    <p class="error" id="hello-error" role="alert"></p>
+    <div class="hello-more">
+      <p id="hello-again" hidden></p>
+      <p><button class="link-btn" id="hello-branch">Choose a branch</button><button class="link-btn" id="hello-results">See the test results</button></p>
+      <p><button class="link-btn" id="hello-mcp">Use it from Claude Code or another AI coding tool</button></p>
+    </div>
+  </section>
+  <p class="hello-tag" id="hello-tag">Click, a real Python library, drawn as a map</p>
+
+  <!-- Files -->
+  <aside class="files panel" id="files" aria-label="Files">
+    <div class="files-head">
+      <h2>Files</h2><span id="file-count"></span>
+    </div>
+    <input class="field" type="search" id="fsearch" placeholder="Filter files" aria-label="Filter files">
+    <div class="files-list" id="flist"></div>
+    <dl class="counts">
+      <div><dt>Functions</dt><dd id="stat-funcs">0</dd></div>
+      <div><dt>Classes</dt><dd id="stat-classes">0</dd></div>
+      <div><dt>Links</dt><dd id="stat-edges">0</dd></div>
+      <div><dt>Searchable pieces</dt><dd id="stat-chunks">0</dd></div>
+    </dl>
+    <details class="past" id="past-note" hidden><summary>Search without past changes</summary><p></p></details>
+  </aside>
+
+  <!-- Ask -->
+  <section class="ask panel" id="ask" aria-label="Ask about the code">
+    <button class="grip" id="btn-tall" aria-expanded="false" aria-label="Make this panel taller"></button>
+    <div class="chat-msgs" id="chat-msgs" aria-live="polite"></div>
+    <form class="composer" id="composer">
+      <textarea id="cinput" rows="1" placeholder="Ask about this repository" aria-label="Your question"></textarea>
+      <div class="composer-row">
+        <button type="button" class="link-btn" id="btn-demo" hidden>Bug reports</button>
+        <button class="btn btn-main btn-send" id="btn-send" title="Ask (Enter)">Ask</button>
+      </div>
+    </form>
+  </section>
+</main>
+
+<nav class="panes" id="panes" aria-label="Panels">
+  <button data-pane="ask"><svg class="icon" aria-hidden="true"><use href="#i-ask"/></svg>Ask</button>
+  <button data-view="map"><svg class="icon" aria-hidden="true"><use href="#i-map"/></svg>Map</button>
+  <button data-view="code"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>Code</button>
+  <button data-view="results"><svg class="icon" aria-hidden="true"><use href="#i-results"/></svg>Results</button>
+  <button data-pane="files"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>Files</button>
+</nav>
+
+<!-- Load a repository -->
+<dialog class="dialog" id="load-dialog" aria-labelledby="load-title">
+  <form id="load-form" novalidate>
+    <header><h2 id="load-title">Load a repository</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="dialog-body" id="load-fields">
+      <label class="field-label" for="input-repo">Git address, or a folder on this computer</label>
+      <input class="field" id="input-repo" placeholder="https://github.com/pallets/click" autocomplete="off" spellcheck="false" aria-describedby="load-hint load-error">
+      <p class="hint" id="load-hint">Public repositories on GitHub, GitLab or Bitbucket. Python files are read.</p>
+      <label class="field-label" for="input-branch">Branch</label>
+      <input class="field" id="input-branch" placeholder="Default branch" autocomplete="off" spellcheck="false">
+      <p class="error" id="load-error" role="alert"></p>
+    </div>
+    <div class="dialog-body loading" id="load-progress" hidden>
+      <svg class="loading-art" viewBox="0 0 240 96" aria-hidden="true">
+        <g><path class="shore" d="M22 30Q30 12 62 16T104 38 92 74 46 82 22 30Z"/><path class="shore" d="M148 24Q176 8 204 22T222 60 188 84 150 68 148 24Z"/></g>
+        <path class="way" d="M48 50Q112 8 180 38" pathLength="1"/><path class="way" d="M76 38Q120 70 170 64" pathLength="1"/><path class="way" d="M48 50Q130 96 202 56" pathLength="1"/>
+        <circle cx="48" cy="50" r="8"/><circle cx="76" cy="38" r="5"/><circle cx="72" cy="64" r="4"/><circle cx="180" cy="38" r="6"/><circle cx="170" cy="64" r="5"/><circle cx="202" cy="56" r="7"/>
+      </svg>
+      <p><strong id="load-what"></strong><br>Downloading, reading the code, linking it and making it searchable.</p>
+      <p class="hint">Large repositories take several minutes. You can close this and keep working. <span id="load-time"></span></p>
+    </div>
+    <footer><button type="button" class="btn" data-close>Close</button><button class="btn btn-main" id="btn-ingest">Load repository</button></footer>
+  </form>
+</dialog>
+
+<!-- Search -->
+<dialog class="dialog search" id="search-dialog" aria-label="Search code by meaning">
+  <div class="search-head">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+    <input id="global-search-input" type="search" placeholder="Describe the code you are looking for" aria-label="Describe the code you are looking for" role="combobox" aria-expanded="true" aria-controls="search-results" autocomplete="off">
+    <button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
-</div>
+  <div class="search-results" id="search-results" role="listbox" aria-label="Results"></div>
+</dialog>
 
-<!-- ═══ Evaluation Panel (overlay) ═══ -->
-<div class="eval-overlay" id="eval-overlay" style="display:none">
-  <div class="eval-panel">
-    <div class="eval-header">
-      <h2>&#128202; Evaluation — Standard RAG vs GraphCodeRAG</h2>
-      <button class="eval-close" id="eval-close">&times;</button>
-    </div>
-    <div class="eval-body" id="eval-body">
-      <div class="code-empty">Loading evaluation data...</div>
-    </div>
+<!-- Bug reports from SWE-bench -->
+<dialog class="dialog wide" id="demo-dialog" aria-labelledby="demo-title">
+  <header><h2 id="demo-title">Real bug reports</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+  <p class="dialog-intro">They come from SWE-bench, a public collection. After the answer, you also see which files the developers changed to fix it.</p>
+  <div class="demo-list" id="demo-list"></div>
+</dialog>
+
+<!-- Settings -->
+<dialog class="dialog wide" id="mcp-dialog" aria-labelledby="mcp-title">
+  <header><h2 id="mcp-title">Use it from an AI coding tool</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+  <div class="dialog-body mcp">
+    <p>GraphCodeRAG is also an MCP server: it lets tools like Claude Code load a repository, search it and ask its code graph. It runs on your computer and needs no Ollama and no API key. The code it finds is given to your AI tool, which sends it to its provider like any other file it reads.</p>
+    <p>Setup for Claude Code, once, for all your projects. Use the full paths on your computer:</p>
+    <pre tabindex="0" aria-label="Setup command">claude mcp add --scope user graphcoderag -- C:\path\to\GraphCodeRAG\venv\Scripts\python.exe C:\path\to\GraphCodeRAG\run_mcp.py</pre>
+    <p>On Linux or Mac, the first path ends in <code>venv/bin/python</code>. Start Claude Code again in a Python project and ask, for example: “Load this repository with graphcoderag. Who uses <code>Context.invoke</code>, and what would a change to it affect?”</p>
+    <p>The settings for other tools are in <code>README.md</code>.</p>
   </div>
-</div>
+</dialog>
 
-<!-- ═══ Settings Panel (overlay) ═══ -->
-<div class="modal-overlay" id="settings-overlay" style="display:none">
-  <div class="modal" style="width:400px;">
-    <div class="modal-head"><h3>Settings</h3><span class="modal-x" id="settings-close">&times;</span></div>
-    <div class="modal-body">
-      <div class="modal-field">
-        <div class="modal-label">LLM Provider</div>
-        <select class="modal-input" id="setting-llm-provider">
-          <option value="local">Local (Ollama)</option>
-          <option value="api">Cloud API (Anthropic)</option>
-        </select>
-      </div>
-      <div class="modal-field">
-        <div class="modal-label">Local LLM Model</div>
-        <input class="modal-input" id="setting-llm-model" placeholder="e.g., qwen2.5-coder:7b-instruct" />
-      </div>
+<dialog class="dialog" id="settings-dialog" aria-labelledby="settings-title">
+  <form id="settings-form">
+    <header><h2 id="settings-title">Settings</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="dialog-body">
+      <label class="field-label" for="setting-llm-provider">Who writes the answers</label>
+      <select class="field" id="setting-llm-provider">
+        <option value="local">A model on this computer (Ollama)</option>
+        <option value="api">Cloud API (Anthropic)</option>
+      </select>
+      <label class="field-label" for="setting-llm-model">Model on this computer</label>
+      <input class="field" id="setting-llm-model" placeholder="qwen2.5-coder:7b-instruct" autocomplete="off" spellcheck="false">
+      <p class="hint">The name as Ollama lists it.</p>
     </div>
-    <div class="modal-foot">
-      <button class="btn-ghost" id="settings-cancel">Cancel</button>
-      <button class="btn-primary" id="settings-save">Save Settings</button>
-    </div>
-  </div>
-</div>
+    <footer><button type="button" class="btn" data-close>Cancel</button><button class="btn btn-main">Save settings</button></footer>
+  </form>
+</dialog>
 
-<!-- ═══ Search Panel (overlay) ═══ -->
-<div class="modal-overlay" id="search-overlay" style="display:none">
-  <div class="modal" style="width:600px; max-height:80vh; display:flex; flex-direction:column;">
-    <div class="modal-head" style="border-bottom:1px solid var(--border-1); padding-bottom:12px;">
-      <input type="text" id="global-search-input" placeholder="Search codebase semantically (e.g., 'how does authentication work?')" style="width:100%; background:transparent; border:none; color:var(--text-0); font-size:14px; outline:none;">
-      <span class="modal-x" id="search-close">&times;</span>
-    </div>
-    <div class="modal-body" id="search-results" style="overflow-y:auto; flex:1; padding:0;">
-      <!-- Results populated here -->
-    </div>
-  </div>
-</div>
+<div class="toasts" id="toasts" popover="manual" role="status"></div>
 
-<!-- JavaScript Modules -->
-<!-- ═══ SWE-bench Demo Modal ═══ -->
-<div class="modal-overlay" id="demo-modal" style="display: none; z-index: 400;">
-  <div class="modal" style="width: 800px; max-width: 90vw; max-height: 85vh; display: flex; flex-direction: column;">
-    <div class="modal-head">
-      <h3>Select SWE-bench Question</h3>
-      <span class="modal-x" id="btn-demo-x">&times;</span>
-    </div>
-    <div class="modal-body" style="overflow-y: auto; flex: 1;">
-      <div id="demo-questions-list" style="display: flex; flex-direction: column; gap: 10px;">
-        <!-- Populated dynamically -->
-      </div>
-    </div>
-  </div>
-</div>
-
-<script src="/static/scripts/state.js"></script>
-<script src="/static/scripts/api.js"></script>
-<script src="/static/scripts/tabs.js"></script>
-<script src="/static/scripts/modal.js"></script>
-<script src="/static/scripts/sidebar.js"></script>
-<script src="/static/scripts/files.js"></script>
-<script src="/static/scripts/code-viewer.js"></script>
-<script src="/static/scripts/search.js"></script>
-<script src="/static/scripts/chat.js"></script>
-<script src="/static/scripts/graph.js"></script>
-<script src="/static/scripts/settings.js"></script>
-<script src="/static/scripts/evaluation.js"></script>
-<script src="/static/scripts/app.js"></script>
+<script defer src="/static/scripts/state.js"></script>
+<script defer src="/static/scripts/api.js"></script>
+<script defer src="/static/scripts/tabs.js"></script>
+<script defer src="/static/scripts/modal.js"></script>
+<script defer src="/static/scripts/sidebar.js"></script>
+<script defer src="/static/scripts/files.js"></script>
+<script defer src="/static/scripts/code-viewer.js"></script>
+<script defer src="/static/scripts/search.js"></script>
+<script defer src="/static/scripts/graph.js"></script>
+<script defer src="/static/scripts/chat.js"></script>
+<script defer src="/static/scripts/settings.js"></script>
+<script defer src="/static/scripts/results.js"></script>
+<script defer src="/static/scripts/app.js"></script>
 </body>
 </html>

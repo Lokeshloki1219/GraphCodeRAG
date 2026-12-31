@@ -79,8 +79,6 @@ def _open_graph(workspace):
 class ChatRequest(BaseModel):
     message: str
     workspace_id: Optional[str] = None
-    mode: str = "hybrid"          # "hybrid" | "vector" | "graph"
-    context_files: list = []
 
 class IngestRequest(BaseModel):
     repo_url: str
@@ -171,16 +169,53 @@ def get_stats():
     }
 
 
-@app.get("/api/graph")
-def get_graph():
-    active = _get_wm().get_active()
-    return _load_graph_data(active) if active else {"nodes": [], "edges": []}
+MAP_NODES = 150  # more than this cannot be read on a screen
 
 
-@app.get("/api/files")
-def get_files():
+@app.get("/api/map")
+def get_map(file: str = ""):
+    """The repository file by file, or with `file` the functions and classes inside that file."""
+    from graphcoderag.storage.graph_store import GraphNotLoaded
     active = _get_wm().get_active()
-    return {"files": _load_file_list(active) if active else []}
+    if not active:
+        return {"nodes": [], "links": [], "total": 0, "graph": False}
+    try:
+        with _open_graph(active) as graph:
+            nodes, links = graph.inside_file(file) if file else graph.file_map()
+    except GraphNotLoaded:  # an older load: its files are known, their links are not
+        if file:
+            raise HTTPException(409, "This repository has no graph. Load it again.")
+        pieces = Counter(m["file_path"].replace("\\", "/")
+                         for m in _store(active).metadata.values() if not m.get("is_child"))
+        nodes = [{"id": path, "type": "file", "pieces": n} for path, n in pieces.most_common(MAP_NODES)]
+        return {"nodes": nodes, "links": [], "total": len(pieces), "graph": False}
+
+    degree = Counter()
+    for link in links:
+        degree[link["source"]] += link["n"]
+        degree[link["target"]] += link["n"]
+    shown = sorted(nodes, key=lambda n: (-degree[n["id"]], n["id"]))[:MAP_NODES]
+    ids = {n["id"] for n in shown}
+    return {"nodes": shown, "total": len(nodes), "graph": True,
+            "links": [link for link in links if link["source"] in ids and link["target"] in ids]}
+
+
+@app.get("/api/impact")
+def get_impact(file: str):
+    """The files that a change to this one can reach, nearest first, up to 3 steps away."""
+    from graphcoderag.storage.graph_store import GraphNotLoaded
+    active = _get_wm().get_active()
+    if not active:
+        raise HTTPException(400, "No active workspace")
+    try:
+        with _open_graph(active) as graph:
+            places = graph.impact([n["id"] for n in graph.inside_file(file)[0] if n["type"] != "file"])
+    except GraphNotLoaded:
+        raise HTTPException(409, "This repository has no graph. Load it again.")
+    steps = {}
+    for place in places:  # nearest first
+        steps.setdefault(place["file_path"].replace("\\", "/"), place["distance"])
+    return {"files": [{"id": path, "steps": n} for path, n in steps.items()]}
 
 
 def _swebench_items() -> list:
@@ -218,13 +253,13 @@ def chat(req: ChatRequest):
     # Save user message
     wm.update_chat(active, {"role": "user", "content": msg})
 
-    # Run retrieval + generation with mode
-    resp = _run_query(msg, active, mode=req.mode)
-    
-    # Check for Ground Truth match
+    resp = _run_query(msg, active)
+
+    # A known bug report: also say which files the developers changed
     for item in _swebench_items():
-        if msg == item.get("problem_statement", "").strip():
-            resp["ground_truth"] = item.get("patch", "")
+        # A browser changes line endings, so only the words are compared
+        if msg.split() == item.get("problem_statement", "").split():
+            resp["fixed_files"] = item.get("relevant_files", [])
             break
 
     wm.update_chat(active, resp)
@@ -364,30 +399,21 @@ def get_file_content(path: str = ""):
 #  PIPELINE FUNCTIONS
 # ═══════════════════════════════════════════════════════════════
 
-def _run_query(query: str, workspace, mode: str = "hybrid") -> dict:
-    """Run retrieval + LLM generation with specified mode."""
+def _run_query(query: str, workspace) -> dict:
+    """Find the code for a question by meaning, words and past changes, and let the model answer from it."""
     try:
-        from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+        from graphcoderag.retrieval.mix_retriever import LABELS, MixRetriever
         from graphcoderag.generation.generator import LLMGenerator
+        from graphcoderag.storage.clue_store import CluesNotLoaded
 
-        store = _store(workspace)
-        if store.damaged:
-            return {"role": "assistant", "content": _DAMAGED, "trace": {}}
-        retriever = HybridRetriever(vector_store=store)
         try:
-            # Select retrieval mode
-            if mode == "vector":
-                results = retriever.retrieve_vector_only(query)
-            elif mode == "graph":
-                results = retriever.retrieve_graph_only(query)
-            else:  # hybrid (default)
-                results = retriever.retrieve(query)
-        finally:
-            retriever.close()
-
-        vector_only = sum(1 for r in results if r.source == "vector")
-        graph_only = sum(1 for r in results if r.source == "graph")
-        hybrid = sum(1 for r in results if r.source == "hybrid")
+            # Closed before the answer is written: Windows cannot load the repository again while its files are open
+            with MixRetriever(f"ws_{workspace.workspace_id}") as search:
+                if search.store.damaged:
+                    return {"role": "assistant", "content": f"Error: {_DAMAGED}", "trace": {}, "load_again": True}
+                results, sure = search.retrieve(query)
+        except CluesNotLoaded as e:
+            return {"role": "assistant", "content": f"Error: {e}", "trace": {}, "load_again": True}
 
         generator = LLMGenerator()
         answer = generator.generate(query, results)
@@ -395,14 +421,12 @@ def _run_query(query: str, workspace, mode: str = "hybrid") -> dict:
         return {
             "role": "assistant",
             "content": answer,
-            "mode": mode,
             "trace": {
-                "vector_count": vector_only,
-                "graph_count": graph_only + hybrid,
-                "merged_count": len(results),
+                "label": LABELS.get(sure, ""),
                 "sources": [
-                    {"file": r.file_path.replace("\\", "/"), "name": r.name, "score": round(r.score, 3), "source": r.source}
-                    for r in results[:7]
+                    {"file": r.file_path.replace("\\", "/"), "name": r.name, "score": round(r.score, 3),
+                     "source": r.source, "start": r.start_line, "end": r.end_line}
+                    for r in results
                 ],
             },
         }
@@ -425,7 +449,8 @@ def _clone(repo_url: str, branch: str) -> str:
     target = clone_dir(repo_url, branch)
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-        git("clone", "--depth", "1", "-b", branch, "--", repo_url, str(target))
+        # The whole history, for the past changes, but without the old contents of the files
+        git("clone", "--filter=blob:none", "--single-branch", "-b", branch, "--", repo_url, str(target))
     return branch
 
 
@@ -441,21 +466,36 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
             return "Folder not found on this computer"
         branch = branch or "main"
 
+        from graphcoderag.ingestion.history import past_changes
         from graphcoderag.ingestion.pipeline import parse_repository
-        from graphcoderag.storage.faiss_store import FaissVectorStore
+        from graphcoderag.storage import faiss_store
+        from graphcoderag.storage.clue_store import InUse, clear_clues, write_clues
         from graphcoderag.storage.graph_store import GraphStore
+        from run_ingestion import _only_load
 
-        repo = parse_repository(str(_repo_path(repo_input, branch)))
+        path = str(_repo_path(repo_input, branch))
+        repo = parse_repository(path)
         for path, error in repo.failed:
             logger.warning(f"Skipped {path}: {error}")
         if not repo.chunks:
             return "No Python code found in this repository"
 
-        vs = FaissVectorStore(collection_name=f"ws_{_make_id(repo_input, branch)}")
-        with GraphStore(vs.index_dir, create=True) as graph:
-            graph.clear()  # first, so that a failed load never leaves an older graph behind
-            vs.replace(repo.chunks)
-            graph.replace(repo.chunks, repo.links, repo.counts)
+        # The same order as in run_ingestion.py
+        collection = f"ws_{_make_id(repo_input, branch)}"
+        folder = Path(faiss_store.FAISS_INDEX_DIR) / collection
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            with _only_load(folder), GraphStore(folder, create=True) as graph:
+                store = faiss_store.FaissVectorStore(collection)  # reads the older vectors, so not before the lock
+                # First, so that a failed load never leaves an older graph or word index behind
+                clear_clues(folder)
+                graph.clear()
+                store.replace(repo.chunks)
+                graph.replace(repo.chunks, repo.links, repo.counts)
+                commits, past_note = past_changes(path)
+                write_clues(folder, repo.chunks, commits)
+        except InUse as e:
+            return str(e)
 
         link_kinds = Counter(kind for _, _, kind, _ in repo.links)
         chunk_types = Counter(c.chunk_type for c in repo.chunks)
@@ -467,6 +507,7 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
             "classes": chunk_types.get("class", 0),
             "imports": link_kinds.get("IMPORTS", 0),
             "calls": link_kinds.get("CALLS", 0),
+            "past_note": past_note,
         })
         return None
 
@@ -482,43 +523,6 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
 #  DATA LOADERS
 # ═══════════════════════════════════════════════════════════════
 
-def _load_graph_data(workspace):
-    """Up to 80 links of the workspace's graph."""
-    try:
-        with _open_graph(workspace) as graph:
-            links = graph.sample(80)
-        nodes, edges = {}, []
-        for link in links:
-            for n in (link["a"], link["b"]):
-                if n["name"] in nodes:
-                    continue
-                label = n["chunk_type"].title()
-                file = n["file_path"].replace("\\", "/").split("/")[-1]
-                display = n["name"].split(".")[-1]
-                # Add context to short names
-                if len(display) <= 3 and file:
-                    display = f"{file.replace('.py', '')}.{display}"
-                elif label == "Function":
-                    display += "()"
-                nodes[n["name"]] = {
-                    "name": n["name"], "label": label, "file": file,
-                    "display": display, "parent": n["parent_class"],
-                }
-            edges.append({"source": link["a"]["name"], "target": link["b"]["name"], "type": link["kind"]})
-        return {"nodes": list(nodes.values()), "edges": edges}
-    except Exception as e:
-        logger.error(f"Graph load failed: {e}")
-        return {"nodes": [], "edges": []}
-
-
-def _load_file_list(workspace):
-    """The 30 files with the most chunks."""
-    counts = Counter(m["file_path"].replace("\\", "/")
-                     for m in _store(workspace).metadata.values() if not m.get("is_child"))
-    return [{"name": "/".join(path.split("/")[-2:]), "path": path, "chunks": n}
-            for path, n in counts.most_common(30)]
-
-
 def _has_graph(workspace) -> bool:
     from graphcoderag.storage.graph_store import GraphNotLoaded
     try:
@@ -532,93 +536,55 @@ def _has_graph(workspace) -> bool:
 #  EVALUATION ENDPOINT
 # ═══════════════════════════════════════════════════════════════
 
+RESULTS_DIR = PROJECT_ROOT / "evaluation_results"
+
+
+def _saved_results(name: str) -> list:
+    """The answered questions of one saved test, or [] when the file is not there."""
+    try:
+        lines = (RESULTS_DIR / name).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    return [row for row in map(json.loads, lines) if "found" in row]  # the first line names the code version
+
+
 @app.get("/api/evaluation")
 def get_evaluation():
-    """Return evaluation metrics from actual evaluation runs on SWE-bench Lite."""
-    eval_dir = Path(__file__).resolve().parent.parent.parent / "evaluation_results"
-    latest_file = None
-    
-    if eval_dir.exists():
-        json_files = list(eval_dir.glob("swebench_v2_*.json"))
-        if json_files:
-            latest_file = sorted(json_files)[-1]
-            
-    if not latest_file:
-        # Fallback empty state
-        return {
-            "study": {"title": "No Evaluation Data Found", "instances": 0, "repositories": []},
-            "methods": [],
-            "metrics": {},
-            "per_repo": [],
-            "key_findings": ["Run swebench_runner_v2.py to generate evaluation metrics."]
-        }
+    """How often each search had every file the fix changed in its first 10 pieces of code. Counted from saved tests."""
+    from graphcoderag.evaluation.metrics import all_found, sign_test
 
-    try:
-        data = json.loads(latest_file.read_text(encoding="utf-8"))
-        repos = data.get("repos", {})
-        
-        metrics_dict = {}
-        per_repo_list = []
-        
-        for repo_name, repo_data in repos.items():
-            agg = repo_data.get("retrieval", {}).get("aggregated", {}).get("K=5", {})
-            if not agg:
-                continue
-                
-            standard = agg.get("A", {})
-            hybrid = agg.get("B_hybrid", {})
-            
-            mrr_g = hybrid.get("mrr", 0)
-            mrr_s = standard.get("mrr", 0)
-            
-            delta = mrr_g - mrr_s
-            pct_delta = f"+{(delta / mrr_s * 100):.1f}%" if mrr_s > 0 and delta > 0 else f"{(delta / (mrr_s or 1) * 100):.1f}%"
-            
-            metrics_dict[f"mrr_{repo_name}"] = {
-                "label": f"MRR@5 ({repo_name})",
-                "description": f"Dynamic evaluation result from {latest_file.name}",
-                "values": {"graphcoderag": mrr_g, "standard_rag": mrr_s},
-                "repo": repo_name
-            }
-            
-            per_repo_list.append({
-                "repo": repo_name,
-                "instances": len(repo_data["retrieval"].get("per_case", [])),
-                "graphcoderag_mrr": mrr_g,
-                "standard_mrr": mrr_s,
-                "delta_mrr": pct_delta,
-                "finding": f"GraphCodeRAG achieved an MRR of {mrr_g:.3f} compared to Standard RAG's {mrr_s:.3f}."
-            })
-            
-        return {
-            "study": {
-                "title": f"Retrieval Evaluation -- {latest_file.name}",
-                "instances": sum(r["instances"] for r in per_repo_list),
-                "repositories": list(repos.keys()),
-            },
-            "methods": [
-                {
-                    "name": "GraphCodeRAG (AST+Vec)",
-                    "description": "AST-aware chunking + hybrid retrieval",
-                    "color": "#a855f7",
-                },
-                {
-                    "name": "Standard RAG",
-                    "description": "Character-based chunking + vector similarity",
-                    "color": "#60a5fa",
-                },
-            ],
-            "metrics": metrics_dict,
-            "per_repo": per_repo_list,
-            "key_findings": [
-                f"Parsed from local execution: {latest_file.name}",
-                "Metrics represent K=5 retrieval evaluation.",
-                "Generation quality evaluation requires running the LLM-as-a-judge pipeline."
-            ]
-        }
-    except Exception as e:
-        logger.error(f"Failed to parse eval file: {e}")
-        raise HTTPException(500, "Internal Server Error")
+    def hit(row, method, top=10):
+        return all_found([path for path, _ in row["found"][method][:top]], row["wanted"]["files"])
+
+    def count(rows, method):
+        return sum(hit(row, method) for row in rows)
+
+    def compare(pairs):
+        better, worse = pairs.count((False, True)), pairs.count((True, False))
+        return {"better": better, "worse": worse, "p": sign_test(better, worse)}
+
+    rows, exam = _saved_results("benchmark_148.jsonl"), _saved_results("benchmark_exam_64.jsonl")
+    projects = Counter(row["repo"] for row in rows)
+    # As in the test itself: the new search gets no more places than the search with the graph used
+    places = [min(10, len(row["found"]["B_hybrid"])) for row in exam]
+    pairs = [(row["repo"], (hit(row, "B_hybrid", n), hit(row, "mix", n))) for row, n in zip(exam, places)]
+    return {
+        "search": rows and {
+            "questions": len(rows),
+            "plain": count(rows, "A"), "code": count(rows, "B_vec"), "graph": count(rows, "B_hybrid"),
+            **compare([(hit(row, "B_vec"), hit(row, "B_hybrid")) for row in rows]),
+            "projects": [{"repo": repo.split("/")[-1], "questions": n,
+                          "plain": count([r for r in rows if r["repo"] == repo], "A"),
+                          "graph": count([r for r in rows if r["repo"] == repo], "B_hybrid")}
+                         for repo, n in projects.most_common()],
+        } or None,
+        "newer": exam and {
+            "questions": len(exam), "graph": count(exam, "B_hybrid"), "new": count(exam, "mix"),
+            **compare([pair for _, pair in pairs]),
+            # Half of the gain comes from this one project
+            "without_modin": compare([pair for repo, pair in pairs if repo != "modin-project/modin"]),
+        } or None,
+    }
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -630,6 +596,14 @@ STATIC_DIR = Path(__file__).parent / "static"
 STATIC_DIR.mkdir(exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+@app.middleware("http")
+async def check_for_newer_files(request, call_next):
+    """After an update the browser must not mix old and new page files."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 @app.get("/")
 def serve_frontend():

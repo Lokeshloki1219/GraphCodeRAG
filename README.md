@@ -49,7 +49,7 @@ Links are followed exactly, across files: through imports, re-exports, `self`, `
 - In a random sample of 150 links between files in Click and pytest, all 150 were right. See [how this was checked](evaluation_results/link_accuracy_python.md).
 - It did **not** clearly make search find more files, so the new search does not use it. On 148 real questions about 10 projects, 7 got better with the graph and 4 got worse, which can easily be chance.
 - Calls on variables are not linked, because their type is not read yet. Every answer says how many calls could not be resolved.
-- The website still uses the earlier search with the graph. It follows every kind except `CONTAINS` and `REFERENCES`.
+- The website answers questions with the new search too. Its map and "What could break?" use the graph.
 
 ---
 
@@ -135,7 +135,7 @@ python -m graphcoderag.evaluation.benchmark --download    # once: at most 620 MB
 python -m graphcoderag.evaluation.benchmark
 
 # Run the fast tests (no model, no network)
-python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py tests/test_graph_store.py tests/test_cli.py tests/test_benchmark.py tests/test_mcp.py tests/test_mix.py
+python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py tests/test_graph_store.py tests/test_cli.py tests/test_benchmark.py tests/test_mcp.py tests/test_mix.py tests/test_web_app.py
 ```
 
 ### Use it from an AI coding tool (MCP)
@@ -176,7 +176,7 @@ Good to know:
 - **Which folders can be loaded:** only those inside the folders named in the setup. If none is named, only the project that is open in Claude Code. Repositories you loaded before, also with `run_ingestion.py`, can always be asked about.
 - **Load the whole repository,** not the package folder inside it. Otherwise imports between its files are not followed and uses are missing.
 - **Answers describe the code as it was when it was loaded,** and start with that time. They come from the index, so ask for a new load after larger changes.
-- **Past changes need the git history,** with more than 20 commits. Without it, search uses the other two clues, and loading says so. Copies made with `--repo-url` have no history. This gets it, then load again: `git -C path/to/copy fetch --unshallow`
+- **Past changes need the git history,** with more than 20 commits. Without it, search uses the other two clues, and loading says so. Copies that an older version made with `--repo-url` have no history. This gets it, then load again: `git -C path/to/copy fetch --unshallow`
 - **Ask in English.** Words in other alphabets are not matched with the words of the code. The word "parse" does not find the name `_parse`, only `_parse` does; the clue "meaning" can still find it.
 - **The first search takes longer,** about 13 seconds on the test laptop, because the embedding model has to start. The very first one also downloads the model. Callers and impact do not need it.
 - **Large repositories without a graphics card:** Claude Code stops a call that shows no progress for 30 minutes. Load a repository with more than about 9,000 pieces of code with `run_ingestion.py` the first time.
@@ -210,7 +210,7 @@ GraphCodeRAG/
 │   │   ├── mix_retriever.py         # The new search: three clues, and sure or not sure
 │   │   ├── vector_retriever.py      # Two-phase filtered + unfiltered search
 │   │   ├── graph_retriever.py       # Multi-hop graph traversal (batched)
-│   │   ├── hybrid_retriever.py      # The earlier search with the graph (website, comparison)
+│   │   ├── hybrid_retriever.py      # The earlier search with the graph (comparison)
 │   │   └── query_analyzer.py        # Query entity extraction for filtered search
 │   ├── generation/                  # LLM answer generation
 │   │   ├── generator.py             # Ollama (local) + Claude (cloud) backends

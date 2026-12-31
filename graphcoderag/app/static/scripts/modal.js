@@ -1,121 +1,81 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — Modal (Add Repo + Ingestion Progress)
-   ═══════════════════════════════════════════════════════════ */
+/* Load a repository. The server answers once, when everything is done, so only the time is shown. */
 
-const Modal = {
+const Loader = {
+  busy: false,
+
   init() {
-    const modal = document.getElementById('modal');
-    // Add accessibility attributes
-    modal.setAttribute('role', 'dialog');
-    modal.setAttribute('aria-modal', 'true');
-    modal.setAttribute('aria-labelledby', 'modal-title');
-    
-    const open = () => { 
-      modal.classList.add('show'); 
-      document.getElementById('input-repo').focus(); 
-      document.body.style.overflow = 'hidden';
-    };
-    const close = () => { 
-      modal.classList.remove('show'); 
-      this._reset(); 
-      document.body.style.overflow = '';
-    };
-
-    document.getElementById('btn-new').addEventListener('click', open);
-    document.getElementById('btn-tab').addEventListener('click', open);
-    document.getElementById('btn-mx').addEventListener('click', close);
-    document.getElementById('btn-cancel').addEventListener('click', close);
-    modal.addEventListener('click', e => { if (e.target === modal) close(); });
-    
-    // Esc key to close
-    document.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && modal.classList.contains('show')) close();
+    $('btn-new').addEventListener('click', () => { $('repo-menu').hidePopover(); this.open(); });
+    $('hello-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const repo = $('hello-repo').value.trim();
+      $('hello-error').textContent = repo ? '' : 'Enter a Git address or a folder.';
+      Events.emit('layout:changed');
+      if (repo) this.load(repo, ''); else $('hello-repo').focus();
     });
-    
-    // Simple Focus Trap
-    const focusable = modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-    const firstFocusable = focusable[0];
-    const lastFocusable = focusable[focusable.length - 1];
-    modal.addEventListener('keydown', function(e) {
-      if (e.key === 'Tab') {
-        if (e.shiftKey && document.activeElement === firstFocusable) {
-          lastFocusable.focus();
-          e.preventDefault();
-        } else if (!e.shiftKey && document.activeElement === lastFocusable) {
-          firstFocusable.focus();
-          e.preventDefault();
-        }
-      }
+    $('hello-branch').addEventListener('click', () => { $('input-repo').value = $('hello-repo').value; this.open(); });
+    $('hello-results').addEventListener('click', () => Stage.show('results'));
+    $('hello-mcp').addEventListener('click', () => $('mcp-dialog').showModal());
+    $('load-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const repo = $('input-repo').value.trim();
+      if (!repo) return this._error('Enter a Git address or a folder.');
+      this.load(repo, $('input-branch').value.trim());
     });
-
-    // Modal tabs
-    document.querySelectorAll('#modal-tabs .modal-tab').forEach(t => {
-      t.addEventListener('click', () => {
-        document.querySelectorAll('#modal-tabs .modal-tab').forEach(x => x.classList.remove('active'));
-        t.classList.add('active');
-      });
-    });
-
-    // Ingest button
-    document.getElementById('btn-ingest').addEventListener('click', () => this._startIngestion());
   },
 
-  async _startIngestion() {
-    const repoUrl = document.getElementById('input-repo').value.trim();
-    const branch = document.getElementById('input-branch').value.trim();
-    if (!repoUrl) { Toast.error('Please enter a repository URL'); return; }
+  open() {
+    this._error('');
+    if (!$('load-dialog').open) $('load-dialog').showModal();
+    if (!this.busy) $('input-repo').focus();
+  },
 
-    const prog = document.getElementById('iprog');
-    prog.classList.add('show');
-    document.getElementById('btn-ingest').disabled = true;
+  /** Load the open repository again */
+  again() {
+    const ws = AppState.workspaces.find(w => w.id === AppState.activeWorkspaceId);
+    if (ws) this.load(ws.repo, ws.branch); else this.open();
+  },
 
-    const steps = prog.querySelectorAll('.prog-step');
-    const fill = document.getElementById('pfill');
-    let current = 0;
+  _error(message) {
+    $('load-error').textContent = message;
+    $('input-repo').setAttribute('aria-invalid', !!message);
+  },
 
-    // Start loading animation immediately
-    const iv = setInterval(() => {
-      if (current > 0 && current < steps.length - 1) { 
-        steps[current-1].classList.remove('active'); 
-        steps[current-1].classList.add('done'); 
-        steps[current-1].querySelector('.check').textContent = '✓'; 
-      }
-      if (current < steps.length - 1) {
-        steps[current].classList.add('active'); 
-        steps[current].querySelector('.check').textContent = '◉';
-        fill.style.width = ((current+1)/steps.length*100) + '%'; 
-        current++;
-      }
-    }, 1500); // Progress every 1.5s but stop before the last step
+  _show(busy) {
+    this.busy = busy;
+    $('load-fields').hidden = busy;
+    $('load-progress').hidden = !busy;
+    $('btn-ingest').hidden = busy;
+    document.body.classList.toggle('busy', busy);
+  },
 
-    try {
-      const result = await API.post('/workspaces', { repo_url: repoUrl, branch });
-      clearInterval(iv);
-      if (result && result.status === 'ok') {
-        // Finish remaining steps instantly
-        for (let i = current; i < steps.length; i++) {
-          if (i > 0) { steps[i-1].classList.remove('active'); steps[i-1].classList.add('done'); steps[i-1].querySelector('.check').textContent = '✓'; }
-          steps[i].classList.add('active'); steps[i].querySelector('.check').textContent = '◉';
-          fill.style.width = ((i+1)/steps.length*100) + '%';
-          await new Promise(r => setTimeout(r, 200));
-        }
-        steps[steps.length-1].classList.remove('active'); steps[steps.length-1].classList.add('done'); steps[steps.length-1].querySelector('.check').textContent = '✓';
-        Toast.success(`Ingested ${repoUrl} successfully`);
-        setTimeout(() => { document.getElementById('modal').classList.remove('show'); this._reset(); Events.emit('workspace:reload'); }, 600);
-        return;
-      }
-    } catch(e) { 
-      clearInterval(iv);
-      Toast.error(`Ingestion failed: ${e.message}`);
+  async load(repo, branch) {
+    if (this.busy) return this.open();
+    this.open();
+    const name = repoName(repo), start = Date.now();
+    const status = $('status').textContent;
+    $('load-what').textContent = `Loading ${name}`;
+    this._show(true);
+    const tick = () => {
+      $('load-time').textContent = clock(start);
+      $('status').textContent = `Loading ${name} ${clock(start)}`;
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    let problem = '';
+    const result = await API.post('/workspaces', { repo_url: repo, branch }, m => { problem = m; });
+    clearInterval(timer);
+    $('status').textContent = status;
+    this._show(false);
+    if (!result) {
+      $('input-repo').value = repo;
+      $('input-branch').value = branch;
+      this.open();
+      return this._error(problem.replace('Ingestion failed: ', ''));
     }
-    this._reset();  // API.post returns null on failure and shows the reason itself
-  },
-
-  _reset() {
-    const prog = document.getElementById('iprog');
-    prog.classList.remove('show');
-    prog.querySelectorAll('.prog-step').forEach(s => { s.classList.remove('done','active'); s.querySelector('.check').textContent = '○'; });
-    document.getElementById('pfill').style.width = '0%';
-    document.getElementById('btn-ingest').disabled = false;
+    $('load-form').reset();
+    $('hello-form').reset();
+    $('load-dialog').close();
+    Toast.success(`${name} is ready`);
+    Events.emit('workspace:reload');
   },
 };

@@ -1,95 +1,86 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — Global Search Panel
-   ═══════════════════════════════════════════════════════════ */
+/* Search by meaning. Arrow keys move through the results, Enter opens one. */
 
 const Search = {
-  timeout: null,
+  _timer: null,
+  _last: 0,
+  _results: [],
+  _at: 0,
 
   init() {
-    document.getElementById('ab-search').addEventListener('click', () => this.open());
-    document.getElementById('search-close').addEventListener('click', () => this.close());
-    document.getElementById('search-overlay').addEventListener('click', (e) => {
-      if (e.target === document.getElementById('search-overlay')) this.close();
+    const input = $('global-search-input'), list = $('search-results');
+    $('btn-search').addEventListener('click', () => this.open());
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); this.open(); }
     });
+    if (/Mac/.test(navigator.platform)) document.querySelector('.search-btn kbd').textContent = '⌘ K';
 
-    const input = document.getElementById('global-search-input');
-    input.addEventListener('input', (e) => {
-      clearTimeout(this.timeout);
-      this.timeout = setTimeout(() => this.doSearch(e.target.value), 300);
+    input.addEventListener('input', () => {
+      clearTimeout(this._timer);
+      this._timer = setTimeout(() => this.run(input.value.trim()), 250);
     });
+    input.addEventListener('keydown', (e) => {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (step && this._results.length) {
+        e.preventDefault();
+        this._pick((this._at + step + this._results.length) % this._results.length);
+      } else if (e.key === 'Enter' && !list.classList.contains('stale')) {
+        this._open(this._at);
+      }
+    });
+    list.addEventListener('click', (e) => {
+      const row = e.target.closest('.result');
+      if (row) this._open(Number(row.dataset.i));
+    });
+    list.addEventListener('pointermove', (e) => {
+      const row = e.target.closest('.result');
+      if (row && Number(row.dataset.i) !== this._at) this._pick(Number(row.dataset.i), false);
+    });
+    Events.on('workspace:changed', () => { input.value = ''; this._show([]); });
   },
 
   open() {
-    document.getElementById('search-overlay').style.display = 'flex';
-    const input = document.getElementById('global-search-input');
-    input.focus();
-    input.select();
+    if (document.querySelector('dialog[open]')) return;
+    $('search-dialog').showModal();
+    $('global-search-input').select();
   },
 
-  close() {
-    document.getElementById('search-overlay').style.display = 'none';
+  async run(query) {
+    const request = ++this._last;
+    if (!query) return this._show([]);
+    $('search-results').classList.add('stale');
+    let problem = '';
+    const data = await API.post('/search', { query, top_k: 15 }, m => { problem = m; });
+    if (request !== this._last) return;  // a newer search is on its way
+    this._show(data?.results || [], problem || 'Nothing found. Describe what the code does.');
   },
 
-  async doSearch(query) {
-    if (!query.trim()) {
-      document.getElementById('search-results').innerHTML = '';
-      return;
-    }
-
-    document.getElementById('search-results').innerHTML = '<div style="padding:16px; color:var(--text-4)">Searching...</div>';
-    
-    try {
-      const data = await API.post('/search', { query: query, top_k: 15 });
-      this.renderResults(data.results || []);
-    } catch (e) {
-      document.getElementById('search-results').innerHTML = '<div style="padding:16px; color:var(--coral)">Search failed</div>';
-    }
+  _show(results, message) {
+    this._results = results;
+    const list = $('search-results');
+    list.classList.remove('stale');
+    list.innerHTML = results.map((r, i) => `
+      <div class="result" role="option" id="result-${i}" data-i="${i}">
+        <strong>${escapeHTML(r.name || fileLabel(r.file))}</strong><span class="score" title="How close the meaning is">${Math.round(r.similarity * 100)}%</span>
+        <small>${escapeHTML(r.file)}, lines ${r.line_start} to ${r.line_end}</small>
+        ${r.docstring ? `<p>${escapeHTML(r.docstring)}</p>` : ''}
+      </div>`).join('') || (message ? `<p class="quiet">${escapeHTML(message)}</p>` : '');
+    list.scrollTop = 0;
+    this._pick(0);
   },
 
-  renderResults(results) {
-    const container = document.getElementById('search-results');
-    if (!results.length) {
-      container.innerHTML = '<div style="padding:16px; color:var(--text-4)">No results found.</div>';
-      return;
-    }
-
-    container.innerHTML = results.map(r => {
-      const sim = (r.similarity * 100).toFixed(1);
-      const isFunc = r.type === 'function';
-      const color = isFunc ? 'var(--blue)' : 'var(--purple)';
-      
-      const safeName = escapeHTML(r.name || r.file.split('/').pop());
-      const safeFile = escapeHTML(r.file);
-      const safeDoc = escapeHTML(r.docstring);
-      
-      return `
-        <div class="search-item" style="padding:12px 16px; border-bottom:1px solid var(--border-1); cursor:pointer; transition:background 0.2s;" 
-             onmouseover="this.style.background='rgba(255,255,255,0.03)'" 
-             onmouseout="this.style.background='transparent'" 
-             data-file="${safeFile}" data-start="${r.line_start}" data-end="${r.line_end}">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <div style="font-family:var(--font-mono); font-size:12px; color:var(--text-1)">
-              <span style="color:${color}; margin-right:6px">■</span>${safeName}
-            </div>
-            <div style="font-size:10px; color:var(--text-4); background:var(--bg-0); padding:2px 6px; border-radius:4px; border:1px solid var(--border-1)">
-              ${sim}% match
-            </div>
-          </div>
-          <div style="font-size:11px; color:var(--text-3); margin-bottom:6px;">${safeFile} • Lines ${r.line_start}-${r.line_end}</div>
-          ${safeDoc ? `<div style="font-size:11px; color:var(--text-2); opacity:0.8; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;">${safeDoc}</div>` : ''}
-        </div>
-      `;
-    }).join('');
-
-    container.querySelectorAll('.search-item').forEach(item => {
-      item.addEventListener('click', () => {
-        this.viewCode(item.dataset.file, parseInt(item.dataset.start), parseInt(item.dataset.end));
-      });
+  _pick(i, scroll = true) {
+    this._at = i;
+    document.querySelectorAll('.result').forEach((el, n) => {
+      el.setAttribute('aria-selected', n === i);
+      if (n === i && scroll) el.scrollIntoView({ block: 'nearest' });
     });
+    $('global-search-input').setAttribute('aria-activedescendant', this._results.length ? `result-${i}` : '');
   },
 
-  viewCode(file, start, end) {
-    this.close();
-    Events.emit('code:load', { file: file, line_start: start, line_end: end });
-  }
+  _open(i) {
+    const r = this._results[i];
+    if (!r) return;
+    $('search-dialog').close();
+    CodeViewer.open({ file: r.file, start: r.line_start, end: r.line_end, name: r.name });
+  },
 };
