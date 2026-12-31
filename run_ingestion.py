@@ -1,6 +1,6 @@
 """
 Ingestion Pipeline Entry Point -- Scans a repo, parses files, creates chunks,
-links them, stores a vector index and a code graph.
+links them, stores a vector index, a code graph, and the words of the code and of past changes.
 
 Usage:
     python run_ingestion.py --repo-path data/repos/my_repo
@@ -16,7 +16,9 @@ from rich.table import Table
 
 from graphcoderag.config import REPOS_DIR
 from graphcoderag.ingestion.file_scanner import clone_dir
+from graphcoderag.ingestion.history import past_changes
 from graphcoderag.ingestion.pipeline import ParsedRepo, parse_repository
+from graphcoderag.storage.clue_store import clear_clues, write_clues
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
 from graphcoderag.storage.graph_store import GraphStore
 
@@ -46,7 +48,7 @@ def run_ingestion(
     console.print(f"[bold green]{'=' * 55}[/bold green]\n")
     console.print(f"[dim]Repository: {repo_path}[/dim]\n")
 
-    console.print("[bold]Step 1/3:[/bold] Parsing Python files with Tree-sitter...")
+    console.print("[bold]Step 1/4:[/bold] Parsing Python files with Tree-sitter...")
     repo = parse_repository(repo_path)
     all_chunks = repo.chunks
     for path, error in repo.failed:
@@ -61,9 +63,12 @@ def run_ingestion(
     vector_store = FaissVectorStore(collection)
     (vector_store.index_dir / "source.txt").write_text(str(Path(repo_path).resolve()), encoding="utf-8")
     with GraphStore(vector_store.index_dir, create=True) as graph:
-        graph.clear()  # first, so that a failed load never leaves an older graph behind
+        # First, so that a failed load never leaves an older graph or word index behind
+        if not skip_vector:
+            clear_clues(vector_store.index_dir)
+        graph.clear()
 
-        console.print("[bold]Step 2/3:[/bold] Storing in vector store...")
+        console.print("[bold]Step 2/4:[/bold] Storing in vector store...")
         if skip_vector:
             console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
         else:
@@ -75,13 +80,22 @@ def run_ingestion(
                 sys.exit(1)
             console.print(f"  [green]Done![/green] Embedded {new:,} pieces, kept {kept:,}\n")
 
-        console.print("[bold]Step 3/3:[/bold] Storing the code graph...")
+        console.print("[bold]Step 3/4:[/bold] Storing the code graph...")
         if skip_graph:
             console.print("  [yellow]Skipped (--skip-graph flag)[/yellow]\n")
         else:
             graph.replace(all_chunks, repo.links, repo.counts)
             console.print("  [green]Done![/green]\n")
         stats = graph.get_graph_stats()
+
+    console.print("[bold]Step 4/4:[/bold] Storing words and past changes...")
+    if skip_vector:  # they belong to the vectors
+        console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
+    else:
+        commits, repo.past_note = past_changes(repo_path)
+        write_clues(vector_store.index_dir, all_chunks, commits)
+        console.print("  [green]Done![/green]")
+        console.print(repo.past_note, markup=False, soft_wrap=True)  # it can hold a command to copy
 
     # === Summary ===
     func_chunks = [c for c in all_chunks if c.chunk_type == "function"]
@@ -132,7 +146,7 @@ if __name__ == "__main__":
     arg_parser.add_argument("--repo-path", type=str, help="Local path to the repository")
     arg_parser.add_argument("--repo-url", type=str, help="GitHub URL to clone and ingest")
     arg_parser.add_argument("--skip-graph", action="store_true", help="Do not store the code graph")
-    arg_parser.add_argument("--skip-vector", action="store_true", help="Skip FAISS storage")
+    arg_parser.add_argument("--skip-vector", action="store_true", help="Keep the search index as it is")
     args = arg_parser.parse_args()
 
     if args.repo_url:

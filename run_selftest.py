@@ -24,6 +24,7 @@ from typing import List, Set
 from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found
 from graphcoderag.ingestion.file_scanner import is_code_file
+from graphcoderag.ingestion.history import how_to_unshallow, read_history
 from graphcoderag.storage.faiss_store import FaissVectorStore, _source, pick_cli_repo
 
 QUESTIONS, FEWEST, TOP = 30, 10, 10
@@ -84,9 +85,8 @@ def pick_changes(repo: Path, limit: int = QUESTIONS) -> List[Change]:
 
 def _ask(changes: List[Change], repo: Path, loaded: Path) -> tuple:
     """Search every change in its own version. Returns the files found per change, and the errors."""
-    from graphcoderag.evaluation.benchmark import no_fallbacks
     from graphcoderag.evaluation.swebench_runner_v2 import ensure_ast_ingested
-    from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+    from graphcoderag.retrieval.mix_retriever import MixRetriever
 
     prefix = git(repo, "rev-parse", "--show-prefix").strip()
     key = f"selftest_{loaded.name}"
@@ -101,14 +101,11 @@ def _ask(changes: List[Change], repo: Path, loaded: Path) -> tuple:
                 print(f"\r  {number} of {len(changes)} ", end="", flush=True)
                 try:
                     code = write_version(repo, f"{change.commit}~1", Path(folder) / str(tries)) / prefix
+                    earlier = read_history(repo, f"{change.commit}~1")  # never the change itself
                     with contextlib.redirect_stdout(io.StringIO()):
-                        collection = ensure_ast_ingested(key, str(code))
-                    search = HybridRetriever(collection_name=collection)
-                    try:
-                        with no_fallbacks():
-                            results = search.retrieve(change.title, final_top_k=TOP)
-                    finally:
-                        search.close()
+                        collection = ensure_ast_ingested(key, str(code), earlier)
+                    with MixRetriever(collection) as search:
+                        results = search.retrieve(change.title, top_k=TOP).results
                     found.append((change, [r.file_path for r in results]))
                 except Exception as error:
                     errors.append(getattr(error, "stderr", None) or str(error))
@@ -146,8 +143,7 @@ def main(argv: List[str] = None) -> int:
     if len(changes) < FEWEST:
         print(f"Only {len(changes)} past changes can be used as questions, {FEWEST} are needed.")
         if shallow:
-            print("This copy was downloaded without its history. This command gets it:\n"
-                  f'  git -C "{repo}" fetch --unshallow')
+            print(how_to_unshallow(repo))
         return 1
 
     print(f"Testing search on {len(changes)} past changes of {repo.name}\n"

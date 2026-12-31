@@ -12,13 +12,15 @@ import pytest
 
 import run_ingestion
 import run_selftest
-from graphcoderag.evaluation import benchmark
+from graphcoderag.evaluation import benchmark, swebench_runner_v2
 from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
 from graphcoderag.evaluation.questions import HELD_BACK, Question, clean_texts, load_questions
 from graphcoderag.ingestion.history import read_history
 from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+from graphcoderag.retrieval.mix_retriever import Answer, MixRetriever
 from graphcoderag.storage import embedding, faiss_store
+from graphcoderag.storage.clue_store import ClueStore
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
 
 pytestmark = pytest.mark.usefixtures("sandbox")
@@ -640,6 +642,37 @@ def _all_bytes(repo, index_dir):
             {p.name: p.read_bytes() for p in index_dir.iterdir()}, sorted(p.name for p in index_dir.parent.iterdir()))
 
 
+def _note(path):
+    return " ".join(run_ingestion.run_ingestion(str(path)).past_note.split())
+
+
+def test_loading_uses_past_changes_and_touches_nothing(package):
+    path, index_dir = _loaded(package, 25)
+    before = _state(package)
+    assert _note(path) == "" and _state(package) == before
+    with ClueStore(index_dir) as clues:
+        assert clues.has_past and set(clues.past("comma")) == {"pkg/structures.py"}
+
+
+def test_loading_says_why_past_changes_are_missing(package, tmp_path, monkeypatch, capsys):
+    assert "only 1 past change is known, and more than 20 are needed" in _note(package)
+    git(tmp_path, "clone", "-q", "--depth", "1", package.as_uri(), "shallow")
+    capsys.readouterr()
+    command = f'git -C "{(tmp_path / "shallow").resolve()}" fetch --unshallow'
+    assert command in _note(tmp_path / "shallow")
+    assert command in capsys.readouterr().out  # in one line, so that it can be copied
+    # On its own, and inside a git repo that does not know it
+    for folder, reason in ((tmp_path / "plain", "no git history"), (package / "new", "only 0 past changes are known")):
+        folder.mkdir()
+        (folder / "app.py").write_text(LINKED.format("go"))
+        assert reason in _note(folder)
+
+    def missing(*_, **__):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr("graphcoderag.ingestion.history.git", missing)
+    assert "git was not found" in _note(package)
+
+
 def test_the_selftest_reports_and_changes_nothing(package, capsys):
     _, index_dir = _loaded(package, 12)
     (package / "pkg" / "runner.py").write_text("mine = 1\n")
@@ -658,8 +691,8 @@ def test_what_the_selftest_counts(package, monkeypatch, capsys):
     def found(self, title, **_):
         number = int(re.search(r"\d+", title)[0])
         files = ["pkg\\structures.py"] * (number < 4) + ["pkg\\one.py"] + ["pkg\\structures.py"] * (number < 9)
-        return [SimpleNamespace(file_path=f) for f in files]
-    monkeypatch.setattr(HybridRetriever, "retrieve", found)
+        return Answer([SimpleNamespace(file_path=f) for f in files], None)
+    monkeypatch.setattr(MixRetriever, "retrieve", found)
     assert run_selftest.main([]) == 0
     counts = re.findall(r"(?:top 10|place) +(\d+) of 12", capsys.readouterr().out)
     assert counts == ["9", "9", "4"]
@@ -673,11 +706,31 @@ def test_stopping_halfway_changes_nothing(package, monkeypatch):
         asked.append(title)
         if len(asked) == 3:
             raise KeyboardInterrupt
-        return []
-    monkeypatch.setattr(HybridRetriever, "retrieve", stop)
+        return Answer([], None)
+    monkeypatch.setattr(MixRetriever, "retrieve", stop)
     with pytest.raises(KeyboardInterrupt):
         run_selftest.main([])
     assert _all_bytes(package, index_dir) == before
+
+
+def test_the_selftest_never_gives_away_the_change(package, monkeypatch, capsys):
+    _loaded(package, 25)
+    given, asked, load, retrieve = [], [], swebench_runner_v2.ensure_ast_ingested, MixRetriever.retrieve
+
+    def watched(key, path, commits):
+        given.append([message for message, _ in commits])
+        return load(key, path, commits)
+
+    def ask(self, title, **kwargs):
+        asked.append((title, self.clues.has_past))
+        return retrieve(self, title, **kwargs)
+    monkeypatch.setattr(swebench_runner_v2, "ensure_ast_ingested", watched)
+    monkeypatch.setattr(MixRetriever, "retrieve", ask)
+    assert run_selftest.main([]) == 0
+    assert len(given) == len(asked) == 25 and any(has_past for _, has_past in asked)
+    for before, (title, _) in zip(given, asked):
+        number = int(re.search(r"\d+", title)[0])  # only the changes before it, newest first
+        assert before == [f"Handle comma number {n} in names" for n in reversed(range(number))] + ["start"]
 
 
 def test_a_change_that_cannot_be_searched_is_counted(package, monkeypatch, capsys):

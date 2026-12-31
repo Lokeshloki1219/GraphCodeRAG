@@ -24,7 +24,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from graphcoderag.ingestion.file_scanner import scan_repository
-from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+from graphcoderag.retrieval.mix_retriever import LABELS, MixRetriever
 from graphcoderag.storage import faiss_store
 from run_ingestion import run_ingestion
 from run_query import _count, _place, callers_lines, graph_answer, impact_lines
@@ -120,7 +120,7 @@ def load_repository(
         return "\n".join([
             f"Loaded {folder} as {faiss_store.cli_collection(str(folder))}",
             f"{_count(read, 'file')}, {_count(len(repo.chunks), 'piece')}, {_count(len(repo.links), 'link')}",
-            *failed, *_package_warning(folder)])
+            *failed, *_package_warning(folder), *([repo.past_note] if repo.past_note else [])])
 
 
 Repo = Annotated[str, Field(description=(
@@ -139,28 +139,25 @@ def _about(collection: str, file: str) -> str:
     return "\n".join([first, *(_package_warning(source) if source else [])])
 
 
-@mcp.tool(structured_output=False, annotations=ToolAnnotations(title="Search code by meaning", **READS))
+@mcp.tool(structured_output=False, annotations=ToolAnnotations(title="Search code", **READS))
 def search_code(
     question: Annotated[str, Field(min_length=1, description="What the code should do, in plain words")],
     repo: Repo = "",
 ) -> str:
     """Find the code in a loaded repository that fits a question, best match first.
 
-    Useful when the words used in the code are not known. Returns up to 13 functions, classes and modules with
-    their file, lines and code; long code is cut. The first search after the start takes some seconds longer.
+    Useful when the words used in the code are not known. Returns the 10 best functions, classes and modules with
+    their file, lines and code; long code is cut. Says whether the first result can be trusted; the others are
+    not judged. The first search after the start takes some seconds longer.
     To find the uses of a known function or class, use find_callers.
     """
     with _working():
         collection = faiss_store.pick_cli_repo(repo)
-        search = HybridRetriever(collection_name=collection)
-        try:
-            store = search.vector_retriever.store
-            if store.damaged or not store.count():
+        with MixRetriever(collection) as search:
+            if search.store.damaged or not search.store.count():
                 raise ValueError(f"The search index of {collection} is missing or incomplete. Load it again.")
-            results = search.retrieve(question)
-        finally:
-            search.close()
-        answer = [_about(collection, "metadata.json")]
+            results, sure = search.retrieve(question)
+        answer = [_about(collection, "metadata.json"), *([] if sure is None else [LABELS[sure]])]
         for number, r in enumerate(results, 1):
             answer.append(f"\n{number}. {r.name}   {_place(vars(r))}:{r.start_line}-{r.end_line}   ({r.chunk_type})\n"
                           f"{r.source_code[:MAX_CODE]}")
