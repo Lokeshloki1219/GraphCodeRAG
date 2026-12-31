@@ -1,8 +1,14 @@
 """What the web page needs from the server. Offline: no model, no download."""
+import subprocess
+
 import pytest
 from fastapi.testclient import TestClient
 
+import run_ingestion
 from graphcoderag.app import api
+from graphcoderag.evaluation.git_versions import git
+from graphcoderag.ingestion import file_scanner
+from graphcoderag.ingestion.history import past_changes
 from graphcoderag.retrieval.mix_retriever import LABELS
 from graphcoderag.storage import faiss_store
 from graphcoderag.storage.graph_store import GraphStore
@@ -62,6 +68,8 @@ def test_the_results_page_shows_the_numbers_of_the_readme():
         assert sum(p[method] for p in search["projects"]) == search[method]
     assert [newer[k] for k in ("questions", "graph", "new")] == [64, 44, 52]
     assert (newer["better"], newer["worse"], round(newer["p"], 3)) == (10, 2, 0.039)
+    rest = newer["without_modin"]
+    assert (rest["better"], rest["worse"], round(rest["p"], 3)) == (5, 2, 0.453)
 
 
 def test_the_results_page_works_without_result_files(tmp_path, monkeypatch):
@@ -156,3 +164,33 @@ def test_the_page_shows_the_setup_command_of_the_readme():
     readme = (api.PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     command = next(line for line in readme.splitlines() if line.startswith("claude mcp add"))
     assert command in (api.STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("clone", [lambda url: api._clone(url, ""), lambda url: run_ingestion.clone_repo(url)],
+                         ids=["website", "command line"])
+def test_a_repo_from_an_address_comes_with_its_past_changes(sandbox, tmp_path, monkeypatch, clone):
+    source = tmp_path / "source"
+    git(tmp_path, "init", "-q", "-b", "main", "source")
+    git(source, "config", "uploadpack.allowFilter", "true")
+    lines = [f"commit refs/heads/main\ncommitter A <a@example.com> {1700000000 + n} +0000\ndata 6\nfix {n:02}\n"
+             f"M 100644 inline app.py\ndata 7\nx = {n:02}\n\n" for n in range(25)]
+    subprocess.run(["git", "-C", str(source), "fast-import", "--quiet"], input="".join(lines).encode(), check=True)
+    for module in (file_scanner, run_ingestion):
+        monkeypatch.setattr(module, "REPOS_DIR", tmp_path / "repos")
+    clone(source.as_uri())
+    copy, = {path.parent for path in (tmp_path / "repos").rglob(".git")}
+    assert (copy / "app.py").read_text() == "x = 24\n"
+    commits, note = past_changes(copy)
+    assert (len(commits), note) == (25, "")
+    # Without the old contents of the files
+    assert "\n?" in git(copy, "rev-list", "--objects", "--all", "--missing=print")
+
+
+def test_a_model_that_is_not_installed_is_named(monkeypatch):
+    import requests
+    from graphcoderag.generation.generator import LLMGenerator
+    missing = requests.Response()
+    missing.status_code = 404
+    monkeypatch.setattr(requests, "post", lambda *_, **__: missing)
+    answer = LLMGenerator(use_local=True, model="some-model:7b").generate_raw("question")
+    assert answer.startswith("[LLM Error]") and "some-model:7b is not installed in Ollama" in answer

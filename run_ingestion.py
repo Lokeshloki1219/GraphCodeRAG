@@ -37,7 +37,8 @@ def clone_repo(repo_url: str) -> Path:
         return target
     console.print(f"[blue]Cloning {escape(repo_url)} into {escape(str(target))}...[/blue]")
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "clone", "--depth", "1", repo_url, str(target)], check=True)
+    # The whole history, for the past changes, but without the old contents of the files
+    subprocess.run(["git", "clone", "--filter=blob:none", "--single-branch", repo_url, str(target)], check=True)
     return target
 
 

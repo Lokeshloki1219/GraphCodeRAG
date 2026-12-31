@@ -184,6 +184,9 @@ class LLMGenerator:
                 },
                 timeout=120,
             )
+            if response.status_code == 404:
+                return (f"[LLM Error] The model {self.model} is not installed in Ollama. "
+                        f"This command installs it: ollama pull {self.model}")
             response.raise_for_status()
             return response.json().get("response", "")
         except requests.ConnectionError:

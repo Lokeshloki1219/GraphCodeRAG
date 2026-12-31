@@ -48,8 +48,14 @@ const Graph = {
     $('kinds').addEventListener('change', (e) => this._filter(e.target.value));
     $('map-title').addEventListener('click', (e) => { if (e.target.closest('[data-up]')) this.showRepo(); });
     $('inspector').addEventListener('click', (e) => this._inspectorClick(e));
-    $('inspector').addEventListener('pointerover', (e) => this._focus(this._byId.get(e.target.closest('li button')?.dataset.id) || this.selected));
-    $('inspector').addEventListener('pointerleave', () => this._focus(this.selected));
+    addEventListener('pointerdown', (e) => { this._down = e; }, true);
+    $('inspector').addEventListener('pointermove', (e) => {
+      // A card that opens under a still mouse is not somebody pointing at one of its rows
+      if (e.clientX === this._down?.clientX && e.clientY === this._down.clientY) return;
+      const n = this._byId.get(e.target.closest('li button')?.dataset.id) || this.selected;
+      if (n !== this._pointed) { this._pointed = n; this._focus(n); }
+    });
+    $('inspector').addEventListener('pointerleave', () => { this._pointed = null; this._focus(this.selected); });
     $('route-key').addEventListener('click', (e) => { if (e.target.closest('button')) this.clearRoute(); });
     $('map-note').addEventListener('click', (e) => { if (e.target.closest('button')) Loader.again(); });
 
@@ -424,16 +430,19 @@ const Graph = {
 
   select(n) {
     if (n && Stage.narrow()) Stage.toggleFiles(false);
-    this.selected = n;
+    this.selected = this._pointed = n;
     this._reach = [];
+    if (this._route && !this.file) $('route-key').hidden = !!n;  // its red gives way to that of the file
     this._node?.classed('selected', o => o === n);
     this._focus(n);
     if (n?.type === 'file') Events.emit('file:current', n.id);
     const card = $('inspector');
     card.hidden = !n;
     this._labels();
-    if (!n) return;
+    if (!n) return $('chosen').textContent = '';
     this._drawWays();
+    const users = this.links.filter(l => l.target === n && l.source !== n).length;
+    $('chosen').textContent = `${n.label}, used by ${users} ${this.file ? 'other' : 'file'}${users === 1 ? '' : 's'}`;
 
     const cut = AppState.map.nodes.length < AppState.map.total ? ' on this map' : '';
     const list = (title, end, other, cls) => {

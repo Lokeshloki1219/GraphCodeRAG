@@ -176,7 +176,7 @@ Good to know:
 - **Which folders can be loaded:** only those inside the folders named in the setup. If none is named, only the project that is open in Claude Code. Repositories you loaded before, also with `run_ingestion.py`, can always be asked about.
 - **Load the whole repository,** not the package folder inside it. Otherwise imports between its files are not followed and uses are missing.
 - **Answers describe the code as it was when it was loaded,** and start with that time. They come from the index, so ask for a new load after larger changes.
-- **Past changes need the git history,** with more than 20 commits. Without it, search uses the other two clues, and loading says so. Copies made with `--repo-url` have no history. This gets it, then load again: `git -C path/to/copy fetch --unshallow`
+- **Past changes need the git history,** with more than 20 commits. Without it, search uses the other two clues, and loading says so. Copies that an older version made with `--repo-url` have no history. This gets it, then load again: `git -C path/to/copy fetch --unshallow`
 - **Ask in English.** Words in other alphabets are not matched with the words of the code. The word "parse" does not find the name `_parse`, only `_parse` does; the clue "meaning" can still find it.
 - **The first search takes longer,** about 13 seconds on the test laptop, because the embedding model has to start. The very first one also downloads the model. Callers and impact do not need it.
 - **Large repositories without a graphics card:** Claude Code stops a call that shows no progress for 30 minutes. Load a repository with more than about 9,000 pieces of code with `run_ingestion.py` the first time.

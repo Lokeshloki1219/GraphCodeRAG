@@ -449,7 +449,8 @@ def _clone(repo_url: str, branch: str) -> str:
     target = clone_dir(repo_url, branch)
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-        git("clone", "--depth", "1", "-b", branch, "--", repo_url, str(target))
+        # The whole history, for the past changes, but without the old contents of the files
+        git("clone", "--filter=blob:none", "--single-branch", "-b", branch, "--", repo_url, str(target))
     return branch
 
 
@@ -566,6 +567,7 @@ def get_evaluation():
     projects = Counter(row["repo"] for row in rows)
     # As in the test itself: the new search gets no more places than the search with the graph used
     places = [min(10, len(row["found"]["B_hybrid"])) for row in exam]
+    pairs = [(row["repo"], (hit(row, "B_hybrid", n), hit(row, "mix", n))) for row, n in zip(exam, places)]
     return {
         "search": rows and {
             "questions": len(rows),
@@ -578,7 +580,9 @@ def get_evaluation():
         } or None,
         "newer": exam and {
             "questions": len(exam), "graph": count(exam, "B_hybrid"), "new": count(exam, "mix"),
-            **compare([(hit(row, "B_hybrid", n), hit(row, "mix", n)) for row, n in zip(exam, places)]),
+            **compare([pair for _, pair in pairs]),
+            # Half of the gain comes from this one project
+            "without_modin": compare([pair for repo, pair in pairs if repo != "modin-project/modin"]),
         } or None,
     }
 

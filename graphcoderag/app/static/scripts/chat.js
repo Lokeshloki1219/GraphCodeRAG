@@ -53,7 +53,8 @@ const Chat = {
       else this._answer(m);
     }
     if (!history.length) msgs.innerHTML = this._welcome();
-    msgs.scrollTop = msgs.scrollHeight;
+    const last = [...msgs.querySelectorAll('.turn-q')].pop();
+    msgs.scrollTop = last ? last.offsetTop - 28 : 0;
     this._ready();
   },
 
@@ -147,7 +148,7 @@ const Chat = {
 
     const failed = content.match(/^(?:\[LLM Error\]|Error:)\s*([\s\S]*)/);
     const body = failed ? this._problem(failed[1], el.sources.length, question, resp.load_again) : `<div class="prose">${this._markdown(content)}</div>`;
-    el.innerHTML = body + this._found(trace, el.sources) + (resp.fixed_files?.length ? this._fixed(resp.fixed_files, el.sources) : '');
+    el.innerHTML = body + this._found(trace, el.sources, failed) + (resp.fixed_files?.length ? this._fixed(resp.fixed_files, el.sources) : '');
     el.querySelectorAll('.prose > *').forEach((p, i) => p.style.setProperty('--i', i));
     $('chat-msgs').append(el);
     return el;
@@ -155,7 +156,7 @@ const Chat = {
 
   _problem(message, hasSources, question, loadAgain) {
     return `<div class="problem"><strong>${hasSources ? 'The code was found, but no answer was written' : 'No answer this time'}</strong>
-      ${hasSources ? 'The language model did not reply. Check the model in Settings, then ask again.' : ''}
+      ${hasSources ? 'You can use the code below. For an answer, check the model in Settings, then ask again.' : ''}
       <code>${escapeHTML(message)}</code>
       ${loadAgain ? '<p><button class="link-btn load-again">Load again</button></p>'
         : question ? `<p><button class="link-btn" data-ask="${escapeHTML(question)}">Ask again</button></p>` : ''}</div>`;
@@ -179,11 +180,11 @@ const Chat = {
   },
 
   /** Which code the answer is based on, and whether the search is sure about the first piece */
-  _found(trace, sources) {
+  _found(trace, sources, failed) {
     if (!sources.length) return '';
     const total = trace.merged_count || sources.length;  // answers of older versions saved only their best 7
     return `<section class="found">
-      <div class="found-head"><h3>Based on ${total} piece${total > 1 ? 's' : ''} of code</h3><button class="link-btn show-route">Show on map</button></div>
+      <div class="found-head"><h3>${failed ? '' : 'Based on '}${total} piece${total > 1 ? 's' : ''} of code${failed ? ' found' : ''}</h3><button class="link-btn show-route">Show on map</button></div>
       ${trace.label ? `<p class="found-label">${escapeHTML(trace.label)}</p>` : ''}
       <ul class="sources">${sources.map((s, i) => `<li style="--i:${i}"><button class="source" data-file="${escapeHTML(s.file)}" data-name="${escapeHTML(s.name)}" data-start="${s.start || ''}" data-end="${s.end || ''}" title="${escapeHTML(s.file)}">
           <span class="source-name">${escapeHTML(s.name === 'module_level' ? 'top of file' : s.name)}</span>

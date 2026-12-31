@@ -22,24 +22,25 @@ const Results = {
       body.innerHTML = '<div class="empty"><h3>No results here</h3><p>The files of the saved tests are not in the folder <code>evaluation_results</code>.</p></div>';
       return;
     }
+    const bars = (rows, all) => `<ul class="bars">${rows.map(([name, n, ours], i) => `<li class="${ours ? 'ours' : ''}"><span>${name}</span><b>${n} of ${all}</b>
+        <div><i style="--w:${n / all * 100}%;--i:${i}"></i></div></li>`).join('')}</ul>`;
     body.innerHTML = `
       <h2>How often search finds every file a fix needed</h2>
-      <p>${search.questions} real questions about ${search.projects.length} Python projects, most of them issues from GitHub. A question counts when every file it needed was in the first 10 pieces of code.</p>
-      <ul class="bars">${[
-        ['Files cut into pieces of equal length', search.plain],
-        ['Files cut at functions and classes', search.code],
-        ['The same, plus linked code (the earlier search)', search.graph],
-      ].map(([name, n], i) => `<li class="${i === 2 ? 'ours' : ''}"><span>${name}</span><b>${n} of ${search.questions}</b>
-        <div><i style="--w:${n / search.questions * 100}%;--i:${i}"></i></div></li>`).join('')}</ul>
+      <p>A question counts when every file it needed was in the first 10 pieces of code. The two tests used different questions, so their numbers cannot be compared with each other.</p>
+      ${newer ? `<h3>The search on this website: ${newer.questions} questions kept for the end</h3>
+      ${bars([['By meaning, the same words and past changes', newer.new, true], ['The earlier search, with linked code', newer.graph]], newer.questions)}
+      <p>${newer.better} questions got better and ${newer.worse} got worse (p = ${newer.p.toFixed(3)}). Half of the gain comes from one project, modin: without it, ${newer.without_modin.better} got better and ${newer.without_modin.worse} got worse, which is no clear difference (p = ${newer.without_modin.p.toFixed(3)}). The very first result was not better.</p>` : ''}
+
+      <h3>Do the links help the search? ${search.questions} other questions</h3>
+      <p>Real questions about ${search.projects.length} Python projects, most of them issues from GitHub. None of these is the search on this website.</p>
+      ${bars([['Files cut into pieces of equal length', search.plain], ['Files cut at functions and classes', search.code], ['The same, plus linked code (the earlier search)', search.graph]], search.questions)}
       <p><strong>The links did not clearly make search better.</strong> With them, ${search.better} questions got better and ${search.worse} got worse, which can easily be chance (p = ${search.p.toFixed(3)}).</p>
-      ${newer ? `<h3>The search on this website now</h3>
-      <p>It finds code by its meaning, by the same words and by past changes, and does not use the links. In a final test on ${newer.questions} questions kept apart, it found every needed file for ${newer.new}, and the earlier search for ${newer.graph} (p = ${newer.p.toFixed(3)}). Its very first result was not better.</p>` : ''}
 
       <h3>What the links are for</h3>
       <p>They answer who uses a file, and what a change to it can affect. In a random sample of 150 links between files in Click and pytest, all 150 were right. One person checked them. Calls on variables of an unknown type are left out, so a list can miss some.</p>
 
       <h3>Project by project</h3>
-      <p>For information only: there are few questions for each project.</p>
+      <p>The same ${search.questions} questions. For information only: there are few for each project.</p>
       <div class="eval-key"><span><i class="eval-dot"></i>Pieces of equal length</span><span><i class="eval-dot ours"></i>The earlier search</span></div>
       ${search.projects.map(p => this._row(p)).join('')}`;
   },
