@@ -8,6 +8,8 @@ Usage:
     python run_ingestion.py --repo-url https://github.com/user/repo --skip-graph
 """
 import argparse
+import contextlib
+import sqlite3
 import sys
 import subprocess
 from pathlib import Path
@@ -19,7 +21,7 @@ from graphcoderag.config import REPOS_DIR
 from graphcoderag.ingestion.file_scanner import clone_dir
 from graphcoderag.ingestion.history import past_changes
 from graphcoderag.ingestion.pipeline import ParsedRepo, parse_repository
-from graphcoderag.storage.clue_store import CluesInUse, clear_clues, write_clues
+from graphcoderag.storage.clue_store import InUse, clear_clues, write_clues
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
 from graphcoderag.storage.graph_store import GraphStore
 
@@ -36,6 +38,20 @@ def clone_repo(repo_url: str) -> Path:
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "--depth", "1", repo_url, str(target)], check=True)
     return target
+
+
+@contextlib.contextmanager
+def _only_load(folder: Path):
+    """Keep other programs from loading into the same folder. The system lets go when this one ends, however it ends."""
+    lock = sqlite3.connect(folder / "load.lock", timeout=0, isolation_level=None)
+    try:
+        try:
+            lock.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            raise InUse("This repository is being loaded right now. Try again when that is done.") from error
+        yield
+    finally:
+        lock.close()
 
 
 def run_ingestion(
@@ -62,8 +78,8 @@ def run_ingestion(
 
     collection = cli_collection(repo_path)
     vector_store = FaissVectorStore(collection)
-    (vector_store.index_dir / "source.txt").write_text(str(Path(repo_path).resolve()), encoding="utf-8")
-    with GraphStore(vector_store.index_dir, create=True) as graph:
+    with _only_load(vector_store.index_dir), GraphStore(vector_store.index_dir, create=True) as graph:
+        (vector_store.index_dir / "source.txt").write_text(str(Path(repo_path).resolve()), encoding="utf-8")
         # First, so that a failed load never leaves an older graph or word index behind
         if not skip_vector:
             clear_clues(vector_store.index_dir)
@@ -91,14 +107,14 @@ def run_ingestion(
             console.print("  [green]Done![/green]\n")
         stats = graph.get_graph_stats()
 
-    console.print("[bold]Step 4/4:[/bold] Storing words and past changes...")
-    if skip_vector:  # they belong to the vectors
-        console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
-    else:
-        commits, repo.past_note = past_changes(repo_path)
-        write_clues(vector_store.index_dir, all_chunks, commits)
-        console.print("  [green]Done![/green]")
-        console.print(repo.past_note, markup=False, soft_wrap=True)  # it can hold a command to copy
+        console.print("[bold]Step 4/4:[/bold] Storing words and past changes...")
+        if skip_vector:  # they belong to the vectors
+            console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
+        else:
+            commits, repo.past_note = past_changes(repo_path)
+            write_clues(vector_store.index_dir, all_chunks, commits)
+            console.print("  [green]Done![/green]")
+            console.print(repo.past_note, markup=False, soft_wrap=True)  # it can hold a command to copy
 
     # === Summary ===
     func_chunks = [c for c in all_chunks if c.chunk_type == "function"]
@@ -162,6 +178,6 @@ if __name__ == "__main__":
 
     try:
         run_ingestion(repo_path, skip_graph=args.skip_graph, skip_vector=args.skip_vector)
-    except CluesInUse as e:
+    except InUse as e:
         console.print(f"[red]{e}[/red]")
         sys.exit(1)

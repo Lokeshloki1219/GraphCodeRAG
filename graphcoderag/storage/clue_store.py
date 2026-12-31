@@ -41,10 +41,8 @@ class CluesNotLoaded(RuntimeError):
                          "If it is being loaded right now, wait. If not: Load it again.")
 
 
-class CluesInUse(RuntimeError):
-    def __init__(self):
-        super().__init__("Another program is using the word index of this repository, for example to search. "
-                         "Try again when it is done.")
+class InUse(RuntimeError):
+    """Another program uses the files of this repository."""
 
 
 @contextlib.contextmanager
@@ -52,7 +50,8 @@ def _changing_files():
     try:
         yield
     except PermissionError as error:  # Windows does not change a file that is open
-        raise CluesInUse() from error
+        raise InUse("Another program is using the word index of this repository, for example to search. "
+                    "Try again when it is done.") from error
 
 
 def split_words(text: str) -> List[str]:

@@ -11,7 +11,7 @@ import run_query
 from graphcoderag.generation.generator import LLMGenerator
 from graphcoderag.retrieval.mix_retriever import LABELS, MixRetriever
 from graphcoderag.storage import faiss_store
-from graphcoderag.storage.clue_store import CluesInUse, CluesNotLoaded, clear_clues, write_clues
+from graphcoderag.storage.clue_store import InUse, CluesNotLoaded, clear_clues, write_clues
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection, cli_repos, pick_cli_repo
 from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
 
@@ -217,11 +217,31 @@ def test_loading_during_a_search_stops_with_a_reason_and_changes_nothing(tmp_pat
         monkeypatch.setattr("sys.argv", ["run_ingestion.py", "--repo-path", repo])
         with pytest.raises(SystemExit) as stopped:
             runpy.run_path(run_ingestion.__file__, run_name="__main__")
-        with pytest.raises(CluesInUse):  # when the new file is put in its place
+        with pytest.raises(InUse):  # when the new file is put in its place
             write_clues(search.store.index_dir, [])
     assert stopped.value.code == 1 and "Try again" in capsys.readouterr().out
     with MixRetriever(cli_collection(repo)) as search, _graph(repo) as graph:
         assert search.retrieve("help").results and graph.find("run")
+
+
+@pytest.mark.parametrize("step", ["vectors", "words"])
+def test_only_one_load_of_a_repo_at_a_time(tmp_path, monkeypatch, step):
+    """Two would write the same files."""
+    repo, second = _repo(tmp_path / "app"), []
+    place, name = (FaissVectorStore, "replace") if step == "vectors" else (run_ingestion, "past_changes")
+    original = getattr(place, name)
+
+    def meanwhile(*args):
+        if not second:
+            second.append("started")
+            with pytest.raises(InUse, match="being loaded right now"):
+                run_ingestion.run_ingestion(repo)
+            run_ingestion.run_ingestion(_repo(tmp_path / "another"))  # is not in the way
+        return original(*args)
+    monkeypatch.setattr(place, name, meanwhile)
+    run_ingestion.run_ingestion(repo)
+    assert second
+    run_ingestion.run_ingestion(repo)  # the first one is done
 
 
 def test_the_command_line_shows_ten_results_and_the_label(tmp_path, monkeypatch, capsys):
