@@ -65,6 +65,9 @@ def _store(workspace):
     return FaissVectorStore(collection_name=f"ws_{workspace.workspace_id}")
 
 
+_DAMAGED = "The saved index is incomplete. Load this repository again."
+
+
 def _open_graph(workspace):
     """The code graph of one workspace. Raises GraphNotLoaded when it has none."""
     from graphcoderag.storage.graph_store import GraphStore
@@ -295,7 +298,10 @@ def global_search(req: SearchRequest):
         raise HTTPException(400, "No active workspace")
 
     try:
-        results = _store(active).search(req.query, top_k=req.top_k)
+        store = _store(active)
+        if store.damaged:
+            raise HTTPException(409, _DAMAGED)
+        results = store.search(req.query, top_k=req.top_k)
 
         # Format results for frontend
         formatted = []
@@ -313,6 +319,8 @@ def global_search(req: SearchRequest):
             })
             
         return {"results": formatted}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Search failed: {e}")
         raise HTTPException(500, "Internal Server Error")
@@ -362,7 +370,10 @@ def _run_query(query: str, workspace, mode: str = "hybrid") -> dict:
         from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
         from graphcoderag.generation.generator import LLMGenerator
 
-        retriever = HybridRetriever(vector_store=_store(workspace))
+        store = _store(workspace)
+        if store.damaged:
+            return {"role": "assistant", "content": _DAMAGED, "trace": {}}
+        retriever = HybridRetriever(vector_store=store)
         try:
             # Select retrieval mode
             if mode == "vector":
@@ -443,8 +454,7 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
         vs = FaissVectorStore(collection_name=f"ws_{_make_id(repo_input, branch)}")
         with GraphStore(vs.index_dir, create=True) as graph:
             graph.clear()  # first, so that a failed load never leaves an older graph behind
-            vs.clear()
-            vs.add_chunks(repo.chunks)
+            vs.replace(repo.chunks)
             graph.replace(repo.chunks, repo.links, repo.counts)
 
         link_kinds = Counter(kind for _, _, kind, _ in repo.links)

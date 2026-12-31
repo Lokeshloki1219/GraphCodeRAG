@@ -29,6 +29,7 @@ class CharChunk:
     docstring: str = ""
     source_code: str = ""
     parent_class: str = ""
+    language: str = "python"
 
     @property
     def display_name(self) -> str:

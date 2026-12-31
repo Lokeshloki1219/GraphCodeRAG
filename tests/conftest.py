@@ -1,11 +1,15 @@
 """Shared fixtures. Not autouse: the live checks in this folder need the real model and indexes."""
 import hashlib
+import os
 
 import numpy as np
 import pytest
 
 from graphcoderag.app import api, workspace_manager
 from graphcoderag.storage import embedding, faiss_store
+
+# Git for Windows starts a program that watches each repo and never ends. Not for the tests' own repos.
+os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.fsmonitor", GIT_CONFIG_VALUE_0="false")
 
 
 def fake_embed(texts, **_):

@@ -31,7 +31,7 @@ Links are followed exactly, across files: through imports, re-exports, `self`, `
 **What the graph is good for:** answering "who uses this, and how?" and "what does a change affect?".
 
 - In a random sample of 150 links between files in Click and pytest, all 150 were right. See [how this was checked](evaluation_results/link_accuracy_python.md).
-- It does **not** make search find more files so far. On our 30 questions about Click and pytest, exact links left file recall unchanged. See [Evaluation Results](#evaluation-results).
+- It does **not** clearly make search find more files. On 148 real questions about 10 projects, 7 got better with the graph and 4 got worse, which can easily be chance. See [Evaluation Results](#evaluation-results).
 - Calls on variables are not linked, because their type is not read yet. Every answer says how many calls could not be resolved.
 - Search follows every kind except `CONTAINS` and `REFERENCES`. References were not tried in search.
 
@@ -73,6 +73,8 @@ python -m venv venv
 
 # 3. Install dependencies
 pip install -r requirements.txt
+# Optional, with an NVIDIA graphics card: embeds code several times faster (1.9 GB download)
+pip install --no-deps "torch==2.11.0+cu130" --index-url https://download.pytorch.org/whl/cu130
 
 # 4. Configure environment
 # Copy .env.example to .env and fill in your settings
@@ -90,6 +92,7 @@ ollama pull qwen2.5-coder:7b-instruct
 python run_ingestion.py --repo-url https://github.com/pallets/click
 python run_ingestion.py --repo-path path/to/your/project
 # Every repository keeps its own index and graph, in its own folder
+# Loading it again embeds only the code that changed
 
 # Query the codebase (CLI)
 python run_query.py --query "How does Click parse arguments?" --show-context
@@ -105,14 +108,15 @@ python run_query.py --callers utils.py:echo         # when several files define 
 uvicorn graphcoderag.app.api:app --reload --port 8000
 # Then open http://localhost:8000
 
-# Run SWE-bench evaluation (all 4 repos)
-python -m graphcoderag.evaluation.swebench_runner_v2 --retrieval-only
+# How well does search work on your own repository? Tests it on up to 30 of its past changes
+python run_selftest.py --repo click
 
-# Generate final presentation metrics
-python scripts/compute_final_metrics.py
+# Does the graph help search? 148 questions; needs an NVIDIA card and several hours, can be stopped and continued
+python -m graphcoderag.evaluation.benchmark --download    # once: at most 620 MB
+python -m graphcoderag.evaluation.benchmark
 
 # Run the fast tests (no model, no network)
-python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py tests/test_graph_store.py tests/test_cli.py
+python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py tests/test_graph_store.py tests/test_cli.py tests/test_benchmark.py
 ```
 
 **Coming from an older version?** Load your repositories again. Older loads have no graph file: the web app still searches them, but shows "No graph: load this repo again". The command line tools only see repositories loaded with this version.
@@ -150,6 +154,9 @@ GraphCodeRAG/
 │   │   ├── llm_judge.py             # Gemini cross-model judge (5-level rubric)
 │   │   ├── baseline_rag.py          # Standard RAG baseline (character chunking)
 │   │   ├── run_evaluation.py        # Evaluation orchestrator
+│   │   ├── benchmark.py             # The 148 questions: does the graph help search?
+│   │   ├── questions.py             # Where the questions come from, and their text
+│   │   ├── git_versions.py          # Read an old version without touching the checkout
 │   │   └── swebench_runner_v2.py    # SWE-bench runner (4-way, all 4 repos)
 │   └── app/                         # Web interface
 │       ├── api.py                   # FastAPI REST backend (security hardened)
@@ -167,6 +174,8 @@ GraphCodeRAG/
 │   ├── test_links.py                # Which links must and must not be made
 │   ├── test_graph_store.py          # The SQLite graph file
 │   ├── test_cli.py                  # The command line tools
+│   ├── test_benchmark.py            # Benchmark, old versions and self-test
+│   ├── conftest.py                  # Settings for all tests
 │   ├── test_two_tier.py             # Parent/child chunks (needs the embedding model)
 │   ├── test_retrieval.py            # Live check (needs a loaded repo)
 │   ├── test_metadata_retrieval.py   # Integration test suite (13 tests)
@@ -174,6 +183,7 @@ GraphCodeRAG/
 ├── evaluation_results/              # Saved evaluation runs, link accuracy check
 ├── run_ingestion.py                 # CLI: ingest a repository
 ├── run_query.py                     # CLI: questions, callers, impact
+├── run_selftest.py                  # CLI: test search on your own past changes
 └── requirements.txt                 # Python dependencies
 ```
 
@@ -181,45 +191,63 @@ GraphCodeRAG/
 
 ## Evaluation Results
 
-Evaluated on **4 real-world Python repositories** from SWE-bench Lite using **60 test cases** (15 per repo).
-Run on **NVIDIA RTX A6000** (49GB VRAM) via Thunder Compute, May 2026. "GCR" is GraphCodeRAG, "Std RAG" is the character-chunk baseline.
+**Does search with the graph find the right files more often than search without it? There is no clear difference.** On 148 real questions, the graph made 7 better and 4 worse. Chance alone gives a split at least this uneven in 55 of 100 cases (exact sign test, p = 0.549). Both methods were right on 96 questions and wrong on 41.
 
-> **Read these numbers with care. A rerun is needed.**
-> - **The graph added nothing in this run.** Vector-only and hybrid retrieval returned the same files for all 60 questions, so the gains below come from AST-aware chunking and metadata search, not from graph traversal.
-> - **The baseline had a handicap.** It also indexed test files, which GraphCodeRAG skips. Part of the gap comes from that.
-> - NDCG was recalculated from the saved results after a bug fix (repeated files were counted more than once, giving values above 1).
->
-> The code for all three is fixed. The tables still show the May 2026 retrieval results.
+A gain of 10 points would very likely have been noticed (about 9 times in 10). A small gain could still be there. The graph's proven use is answering "who uses this?" and "what does a change affect?".
 
-### MRR — Mean Reciprocal Rank
+Run in December 2026 on an RTX 4050 laptop. None of the 148 questions failed. Every result is in [benchmark_148.jsonl](evaluation_results/benchmark_148.jsonl).
 
-| Repository     | Size             | Std RAG @1 | **GCR @1** | Std RAG @5 | **GCR @5** | Std RAG @10 | **GCR @10** |
-|:---|:---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Click**      | ~20k LOC | 0.667 | **0.867** (+0.200) | 0.783 | **0.922** (+0.139) | 0.793 | **0.922** (+0.129) |
-| **PyTest**     | ~50k LOC | 0.267 | **0.333** (+0.067) | 0.267 | **0.372** (+0.106) | 0.267 | **0.379** (+0.112) |
-| **Sklearn**    | ~80k LOC | 0.067 | **0.200** (+0.133) | 0.100 | **0.213** (+0.113) | 0.108 | **0.213** (+0.105) |
-| **Django**     | ~300k LOC | 0.200 | **0.533** (+0.333) | 0.222 | **0.583** (+0.361) | 0.222 | **0.583** (+0.361) |
-| **Average**    | | 0.300 | **0.483** (+0.183) | 0.343 | **0.523** (+0.180) | 0.348 | **0.524** (+0.177) |
+### All numbers
 
-### File Recall + Hit Rate
+Only the question above was tested. The rest is for information, and does not show which method is better.
 
-| Repository     | HR@1 Std | **HR@1 GCR** | FR@5 Std | **FR@5 GCR** | FR@10 Std | **FR@10 GCR** |
-|:---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Click**      | 67% | **87%** | 56.1% | **63.3%** (+7.2) | 66.7% | **73.9%** (+7.2) |
-| **PyTest**     | 27% | **33%** | 26.7% | **46.7%** (+20.0) | 26.7% | **53.3%** (+26.7) |
-| **Sklearn**    | 7%  | **20%** | 13.3% | **26.7%** (+13.3) | 20.0% | **26.7%** (+6.7) |
-| **Django**     | 20% | **53%** | 26.7% | **66.7%** (+40.0) | 26.7% | **66.7%** (+40.0) |
-| **Average**    | 30% | **48%** | 30.7% | **50.8%** (+20.1) | 35.0% | **55.1%** (+20.1) |
-
-### NDCG — Normalized Discounted Cumulative Gain
-
-| Repository     | Std RAG @5 | **GCR @5** | Std RAG @10 | **GCR @10** |
+| Found in the first pieces of code | Questions | Plain text | Code only | With graph |
 |:---|:---:|:---:|:---:|:---:|
-| **Click**      | 0.553 | **0.670** (+0.117) | 0.597 | **0.711** (+0.115) |
-| **PyTest**     | 0.267 | **0.395** (+0.129) | 0.267 | **0.415** (+0.148) |
-| **Sklearn**    | 0.109 | **0.226** (+0.117) | 0.130 | **0.226** (+0.096) |
-| **Django**     | 0.233 | **0.604** (+0.371) | 0.233 | **0.604** (+0.371) |
-| **Average**    | 0.290 | **0.474** (+0.183) | 0.307 | **0.489** (+0.182) |
+| All changed files, first 1 | 148 | 62 (42%) | 68 (46%) | 68 (46%) |
+| All changed files, first 5 | 148 | 73 (49%) | 89 (60%) | 89 (60%) |
+| **All changed files, first 10** | 148 | 79 (53%) | 100 (68%) | 103 (70%) |
+| At least one changed file, first 1 | 148 | 75 (51%) | 82 (55%) | 82 (55%) |
+| At least one changed file, first 5 | 148 | 85 (57%) | 102 (69%) | 102 (69%) |
+| At least one changed file, first 10 | 148 | 89 (60%) | 111 (75%) | 112 (76%) |
+| All changed functions, first 10 | 118 | - | 49 (42%) | 48 (41%) |
+
+- **Plain text** cuts files into pieces of equal length. **Code only** cuts them into functions and classes. **With graph** adds linked code to that.
+
+All changed files in the first 10 pieces, per project:
+
+| Project | Questions | Plain text | Code only | With graph |
+|:---|:---:|:---:|:---:|:---:|
+| yt-dlp | 27 | 25 | 24 | 25 |
+| dask | 20 | 13 | 18 | 17 |
+| diffusers | 17 | 5 | 8 | 8 |
+| Click | 15 | 6 | 6 | 8 |
+| pytest | 15 | 7 | 9 | 11 |
+| sqlglot | 15 | 4 | 12 | 11 |
+| modin | 12 | 7 | 6 | 5 |
+| mypy | 11 | 2 | 4 | 5 |
+| keras | 8 | 4 | 6 | 6 |
+| sentence-transformers | 8 | 6 | 7 | 7 |
+
+### How it was tested
+
+- **Questions:** 15 about Click, written by hand; 15 pytest bugs from SWE-bench Lite; and 118 GitHub issues from [Loc-Bench](https://arxiv.org/html/2503.09089v1), from all its projects with at least 8 questions and under 150 MB on GitHub. The question is the issue's title and text without the issue form, cut at 500 characters.
+- **Version:** each bug is searched in the code as it was just before its fix. The Click questions use the current code.
+- **Right** means that every file the real fix changed is among the first 10 pieces of code.
+- **Equal chances:** code only sometimes finds fewer than 10 pieces (20 of the 148 questions). There, only as many pieces of the graph's list count for the main question.
+- **One question, asked once,** with the settings as they were. Nothing was tuned on these results.
+
+### What to know about these numbers
+
+- The tables of May 2026 are gone, because they searched pytest bugs in code where they were already fixed. The new scores can be lower for that reason, and cannot be compared with the old ones.
+- Four diffusers questions share one text but have different answers, so no method can get them all right.
+- In one sqlglot question (4434), Loc-Bench lists only some of the files that the fix changed.
+- Code outside functions and classes that is longer than 1,500 characters is not searchable yet, such as long tables of constants. This holds for code only and with graph.
+- The embedding model may have seen these projects in training. That can raise all three methods.
+- **For later tuning:** changes may be tried on Click, pytest, dask, sqlglot, mypy and sentence-transformers. yt-dlp, diffusers, modin and keras are held back to confirm a gain.
+
+### Test it on your own repository
+
+`python run_selftest.py --repo <name>` takes the newest changes in the repository's git history, uses each title as a question and checks whether search finds the files that were changed. It never touches your files or branch. Repositories loaded from a GitHub address come without their history; the command then shows how to get it. It says how well search works there, not whether the graph helps: 30 questions are too few for that.
 
 ---
 
