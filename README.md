@@ -319,6 +319,7 @@ The new search was built with the other 84 questions, so its numbers there prove
 ### What to know about these numbers
 
 - Showing more different files raises "all changed files" almost by itself. That is part of the gain.
+- Half of the gain comes from one project: 5 of the 10 better answers are for modin. Without modin it is 5 better and 2 worse, which is no clear difference (p = 0.453).
 - Only 3 of the 64 questions need more than one file, so the final test says little about large changes.
 - The tables of May 2026 are gone, because they searched pytest bugs in code where they were already fixed. The new scores can be lower for that reason, and cannot be compared with the old ones.
 - Four diffusers questions share one text but have different answers, so no method can get them all right.

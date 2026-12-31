@@ -60,8 +60,9 @@ def pick_changes(repo: Path, limit: int = QUESTIONS) -> List[Change]:
     inside = Counter(folder for path in code for folder in PurePosixPath(path).parents)
     main_folders = {folder for folder, files in inside.items() if files > len(code) / 2}
 
-    log = git(repo, "-c", "core.quotepath=false", "log", f"-{NEWEST}", "--no-merges", "--no-renames", "--relative",
-              "--name-status", "--format=%x01%H%x02%an%x02%s", "--", ".")
+    log = git(repo, "-c", "core.quotepath=false", "log", f"-{NEWEST}", "--no-merges", "--no-renames",
+              "--no-show-signature", "--no-mailmap", "--relative", "--name-status",
+              "--format=%x01%H%x02%an%x02%s", "--", ".")
     changes = []
     for entry in log.split("\x01")[1:]:
         head, *lines = entry.strip().split("\n")

@@ -1,9 +1,11 @@
 """Tests for old versions, questions, the benchmark and the self-test. Fast and offline."""
 import json
+import os
 import re
 import shutil
 import socket
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -166,7 +168,10 @@ def test_a_renamed_file_counts_under_both_names(history):
     assert read_history(repo)[0] == ("rename", ["app.py", "new.py"])
 
 
-def test_reading_past_changes_never_starts_a_program_of_the_repo(history, tmp_path):
+@pytest.fixture
+def program_starts(history, tmp_path, monkeypatch):
+    """Lets the settings of the history repo name a program, and tells whether git started it."""
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)  # conftest.py switches one of these settings off
     repo, _ = history
     program = tmp_path / "program.sh"
     program.write_text(f"#!/bin/sh\ntouch '{(tmp_path / 'it ran').as_posix()}'\n", newline="\n")
@@ -177,9 +182,41 @@ def test_reading_past_changes_never_starts_a_program_of_the_repo(history, tmp_pa
     git(repo, "reset", "-q", "--soft", git(repo, "hash-object", "-t", "commit", "-w", tmp_path / "commit").strip())
     git(repo, "config", "gpg.program", program.as_posix())
     git(repo, "config", "log.showSignature", "true")
-    assert read_history(repo)[0] == ("third", ["old.py"]) and not (tmp_path / "it ran").exists()
-    git(repo, "log", "-1")  # the program would have run
-    assert (tmp_path / "it ran").exists()
+    git(repo, "config", "core.fsmonitor", f"'{program.as_posix()}'")  # run by a shell
+
+    def ran():
+        there = (tmp_path / "it ran").exists()
+        (tmp_path / "it ran").unlink(missing_ok=True)
+        return there
+    for command in ("log", "ls-files"):  # without care, the program starts
+        subprocess.run(["git", "-C", str(repo), command], check=True, capture_output=True)
+        assert ran()
+    return ran
+
+
+def test_a_repo_cannot_start_its_own_program(history, program_starts):
+    repo, _ = history
+    assert read_history(repo)[0] == ("third", ["old.py"]) and not program_starts()
+    run_selftest.pick_changes(repo)
+    assert not program_starts()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows looks for programs in the current folder")
+def test_a_git_program_inside_a_repo_is_not_started(tmp_path):
+    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", tmp_path / "git.exe")
+    env = {name: value for name, value in os.environ.items() if name.lower() != "nodefaultcurrentdirectoryinexepath"}
+    code = "import graphcoderag, subprocess; subprocess.run(['git', '--version'], check=True)"
+    done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True,
+                          env={**env, "PYTHONPATH": str(Path(run_selftest.__file__).parent)})
+    assert done.stdout.startswith("git version"), done.stdout + done.stderr
+
+
+def test_a_git_hook_does_not_lead_to_another_repo(history, tmp_path, monkeypatch):
+    """Git tells its hooks which repo they belong to. A load started there reads another one."""
+    other = _new_repo(tmp_path / "other")
+    _commit(other, "other", {"b.py": "b = 1\n"})
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert read_history(history[0])[0][0] == "third"
 
 
 def test_reading_past_changes_downloads_nothing(history, tmp_path):
@@ -505,6 +542,27 @@ def test_only_the_first_ten_pieces_count():
     row = _rows(0, 0, 1)[0]
     row["found"]["mix"] = [["b.py", "g"]] * 10 + [["a.py", "f"]]
     assert "(0 better, 1 worse" in benchmark.report([row], total=1)
+
+
+def test_the_limits_that_were_set_before_the_exam():
+    assert "no clear difference (16 better, 6 worse, p = 0.052)" in benchmark.report(_rows(16, 6, 0), total=22)
+    assert "No answer yet" in benchmark.report(_rows(6, 0, 12, failed=2), total=20)
+    # "sure" and "not sure" right, out of 20 each: too seldom right, too close together, just enough
+    for right, answer in (((13, 0), "goes"), ((16, 14), "goes"), ((14, 11), "stays")):
+        rows = _rows(0, 0, 40)
+        for i, row in enumerate(rows):
+            row["sure"] = i < 20
+            if i % 20 >= right[i // 20]:
+                row["found"]["mix"] = [["b.py", "g"]]
+        assert f"The label {answer}." in benchmark.report(rows, total=40)
+
+
+def test_past_changes_are_left_out_where_it_says_so(project, tmp_path, monkeypatch):
+    def retrieve(self, question, top_k, use_past=True):
+        return Answer([SimpleNamespace(file_path=f"with past: {use_past}", name="")], None)
+    monkeypatch.setattr(MixRetriever, "retrieve", retrieve)
+    found = _run(project, tmp_path / "r.jsonl", _question(1, project[1][0]))["q1"]["found"]
+    assert found["no_past"] == [["with past: False", ""]] and found["mix"] == [["with past: True", ""]]
 
 
 def test_the_label_is_judged_in_the_exam_only():

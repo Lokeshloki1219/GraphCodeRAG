@@ -80,6 +80,10 @@ def test_only_the_50_best_commits_count(tmp_path):
     best = [("fix parser", ["a.py"])] * 50  # of equal ones, the newest
     clues, _ = _clues(tmp_path, best + [("fix parser", ["pkg/b.py"])])
     assert set(clues.past("parser")) == {"a.py"}
+    clues.close()
+    vague = [("parser and many other words that say little about it", ["a.py"])] * 50
+    clues, _ = _clues(tmp_path, vague + [("fix parser", ["pkg/b.py"])])  # better, though older
+    assert "pkg/b.py" in clues.past("parser")
 
 
 def test_few_commits_are_left_out(tmp_path):
@@ -173,6 +177,12 @@ def test_the_clues_have_equal_weight(load_mix):
     best = mix.retrieve("wanted").results[0]
     assert best.name == "wanted" and best.score == pytest.approx(3 / 61)
     assert mix.retrieve("wanted", use_past=False).results[0].score == pytest.approx(2 / 61)
+
+
+def test_past_changes_count_in_subfolders(load_mix):
+    """Windows writes the path of a piece with another slash than git does."""
+    mix = load_mix({**TEN, "pkg/deep/m.py": _function("last", .1)}, [("invoices", ["pkg/deep/m.py"])] + OTHER)
+    assert _found(mix.retrieve("invoices"))[0] == "pkg/deep/m.py"
 
 
 def test_a_large_function_is_found_once_by_its_best_part(load_mix):

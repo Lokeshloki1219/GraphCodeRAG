@@ -37,7 +37,8 @@ SCHEMA = f"""
 
 class CluesNotLoaded(RuntimeError):
     def __init__(self):
-        super().__init__("The word index of this repository is missing, damaged or from another load. Load it again.")
+        super().__init__("The word index of this repository is missing, damaged or from another load. "
+                         "If it is being loaded right now, wait. If not: Load it again.")
 
 
 class CluesInUse(RuntimeError):

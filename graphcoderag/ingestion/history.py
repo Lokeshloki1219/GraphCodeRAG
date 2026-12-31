@@ -19,7 +19,9 @@ def read_history(folder, commit: str = "HEAD") -> List[Commit]:
     Raises CalledProcessError when there is no git repo or no commit, FileNotFoundError without git.
     """
     # --no-show-signature: a repo's settings can name the program that checks signatures
-    log = git(folder, "log", "-z", "--no-merges", "--no-renames", "--no-show-signature",
+    # --no-mailmap: they can also name a file on another computer
+    # shortcut: git has no switch against such a path in include.path, diff.orderFile or alternates
+    log = git(folder, "log", "-z", "--no-merges", "--no-renames", "--no-show-signature", "--no-mailmap",
               "--encoding=UTF-8", "--full-history", "--relative", "--name-only", "-n", str(NEWEST),
               "--format=%x00%B%x00", commit, "--", ".", env={"GIT_NO_LAZY_FETCH": "1"})
     # For each commit: nothing, its message, nothing, a new line and its files. No message or name can hold a \0
