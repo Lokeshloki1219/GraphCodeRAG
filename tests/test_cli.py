@@ -224,11 +224,13 @@ def test_loading_during_a_search_stops_with_a_reason_and_changes_nothing(tmp_pat
         assert search.retrieve("help").results and graph.find("run")
 
 
-@pytest.mark.parametrize("step", ["vectors", "words"])
+@pytest.mark.parametrize("step", ["old vectors", "vectors", "words"])
 def test_only_one_load_of_a_repo_at_a_time(tmp_path, monkeypatch, step):
     """Two would write the same files."""
     repo, second = _repo(tmp_path / "app"), []
-    place, name = (FaissVectorStore, "replace") if step == "vectors" else (run_ingestion, "past_changes")
+    run_ingestion.run_ingestion(repo)
+    place, name = {"old vectors": (faiss_store.faiss, "read_index"), "vectors": (FaissVectorStore, "replace"),
+                   "words": (run_ingestion, "past_changes")}[step]
     original = getattr(place, name)
 
     def meanwhile(*args):

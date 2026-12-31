@@ -21,6 +21,7 @@ from graphcoderag.config import REPOS_DIR
 from graphcoderag.ingestion.file_scanner import clone_dir
 from graphcoderag.ingestion.history import past_changes
 from graphcoderag.ingestion.pipeline import ParsedRepo, parse_repository
+from graphcoderag.storage import faiss_store
 from graphcoderag.storage.clue_store import InUse, clear_clues, write_clues
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
 from graphcoderag.storage.graph_store import GraphStore
@@ -77,12 +78,14 @@ def run_ingestion(
                   f"[cyan]{len(repo.links)}[/cyan] links ({len(repo.failed)} parse errors)\n")
 
     collection = cli_collection(repo_path)
-    vector_store = FaissVectorStore(collection)
-    with _only_load(vector_store.index_dir), GraphStore(vector_store.index_dir, create=True) as graph:
-        (vector_store.index_dir / "source.txt").write_text(str(Path(repo_path).resolve()), encoding="utf-8")
+    folder = Path(faiss_store.FAISS_INDEX_DIR) / collection
+    folder.mkdir(parents=True, exist_ok=True)
+    with _only_load(folder), GraphStore(folder, create=True) as graph:
+        vector_store = FaissVectorStore(collection)  # reads the older vectors, so not before the lock
+        (folder / "source.txt").write_text(str(Path(repo_path).resolve()), encoding="utf-8")
         # First, so that a failed load never leaves an older graph or word index behind
         if not skip_vector:
-            clear_clues(vector_store.index_dir)
+            clear_clues(folder)
         graph.clear()
 
         console.print("[bold]Step 2/4:[/bold] Storing in vector store...")
@@ -112,7 +115,7 @@ def run_ingestion(
             console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
         else:
             commits, repo.past_note = past_changes(repo_path)
-            write_clues(vector_store.index_dir, all_chunks, commits)
+            write_clues(folder, all_chunks, commits)
             console.print("  [green]Done![/green]")
             console.print(repo.past_note, markup=False, soft_wrap=True)  # it can hold a command to copy
 
