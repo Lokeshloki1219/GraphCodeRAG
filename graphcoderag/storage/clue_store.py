@@ -12,6 +12,7 @@ Usage:
         clues.past("how are arguments parsed?")   # file -> points
 """
 import contextlib
+import hashlib
 import os
 import re
 import sqlite3
@@ -26,6 +27,7 @@ MOST_FILES = 10      # a commit that changed more says little about each of them
 
 _WORDS = "fts5(words, content='', tokenize=\"unicode61 remove_diacritics 0 tokenchars '_'\")"
 SCHEMA = f"""
+    CREATE TABLE load (fingerprint TEXT);
     CREATE TABLE piece (id INTEGER PRIMARY KEY, chunk_id TEXT, file TEXT);
     CREATE TABLE changed (past INTEGER, file TEXT, share REAL, PRIMARY KEY (past, file)) WITHOUT ROWID;
     CREATE VIRTUAL TABLE code USING {_WORDS};
@@ -69,6 +71,14 @@ def _any_word(question: str) -> str:
     return " OR ".join(f'"{word}"' for word in words)
 
 
+def fingerprint(code: Dict[str, str]) -> str:
+    """Equal for loads of the same code. *code* holds the text of every piece by chunk_id."""
+    digest = hashlib.sha256()
+    for item in sorted(code.items()):
+        digest.update(repr(item).encode())
+    return digest.hexdigest()
+
+
 def clear_clues(folder) -> None:
     """Delete the file, so that a load that stops halfway never leaves an older one behind."""
     with _changing_files():
@@ -87,6 +97,9 @@ def write_clues(folder, chunks: list, commits: List[Commit] = ()) -> None:
     try:
         db.executescript(SCHEMA)
         pieces = [(chunk, chunk.file_path.replace("\\", "/")) for chunk in chunks if not chunk.is_child]
+        # Reversed, so that of equal ids the first one stays, as in the vector store
+        db.execute("INSERT INTO load VALUES (?)",
+                   [fingerprint({chunk.chunk_id: chunk.source_code for chunk, _ in reversed(pieces)})])
         db.executemany("INSERT INTO piece VALUES (?,?,?)",
                        ((n, chunk.chunk_id, file) for n, (chunk, file) in enumerate(pieces, 1)))
         texts = (f"{file} {chunk.parent_class or ''} {chunk.name}\n{chunk.source_code}" for chunk, file in pieces)
@@ -112,8 +125,10 @@ class ClueStore:
             raise CluesNotLoaded()
         self._db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
         try:
-            self.has_past = bool(self._rows("SELECT EXISTS (SELECT * FROM changed)", ())[0][0])
-            self.pieces = {chunk_id for chunk_id, in self._rows("SELECT chunk_id FROM piece", ())}
+            has_past, self.fingerprint, *_ = self._rows("""
+                SELECT EXISTS (SELECT * FROM changed), (SELECT fingerprint FROM load), EXISTS (SELECT * FROM piece),
+                       EXISTS (SELECT rowid FROM code), EXISTS (SELECT rowid FROM past)""", ())[0]
+            self.has_past = bool(has_past)
         except sqlite3.OperationalError as error:  # a table is missing
             self.close()
             raise CluesNotLoaded() from error

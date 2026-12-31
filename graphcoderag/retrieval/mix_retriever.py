@@ -13,7 +13,7 @@ Usage:
 from typing import Dict, List, NamedTuple, Optional
 
 from graphcoderag.retrieval.vector_retriever import RetrievalResult
-from graphcoderag.storage.clue_store import CluesNotLoaded, ClueStore
+from graphcoderag.storage.clue_store import CluesNotLoaded, ClueStore, fingerprint
 from graphcoderag.storage.faiss_store import FaissVectorStore
 
 K = 60               # how slowly points fall with the rank
@@ -42,10 +42,9 @@ class MixRetriever:
         """Raises CluesNotLoaded when the repository has no word index, or one from another load."""
         self.store = FaissVectorStore(collection_name=collection_name)
         self.clues = ClueStore(self.store.index_dir)
-        # Another program may have loaded the repository just now
-        # shortcut: a change that moves no line is not noticed, until two loads at once are common
-        pieces = {i for i, meta in self.store.metadata.items() if not meta["is_child"]}
-        if pieces and pieces != self.clues.pieces:
+        # Another program may have loaded the repository at the same time
+        code = {i: meta["source_code"] for i, meta in self.store.metadata.items() if not meta["is_child"]}
+        if code and fingerprint(code) != self.clues.fingerprint:
             self.close()
             raise CluesNotLoaded()
 

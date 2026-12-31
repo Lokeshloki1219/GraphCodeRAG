@@ -182,7 +182,7 @@ Good to know:
 - **Large repositories without a graphics card:** Claude Code stops a call that shows no progress for 30 minutes. Load a repository with more than about 9,000 pieces of code with `run_ingestion.py` the first time.
 - **Test files are not loaded,** so uses in tests are not listed. Every answer about uses says so, and how many calls could not be resolved.
 
-**Coming from an older version?** Load your repositories once more with `run_ingestion.py`. The command line and the MCP server only see repositories loaded that way with a recent version; anything older is embedded again completely, which can take minutes. If search says "Load it again", only the word index is missing: that load keeps what was embedded and takes seconds. The web app still searches loads from before the code graph, but shows "No graph: load this repo again".
+**Coming from an older version?** Load your repositories once more with `run_ingestion.py`. The command line and the MCP server only see repositories loaded that way with a recent version; anything older is embedded again completely, which can take minutes. If search says "Load it again", only the word index is missing or does not fit: that load keeps what was embedded and takes seconds. The web app still searches loads from before the code graph, but shows "No graph: load this repo again".
 
 ---
 

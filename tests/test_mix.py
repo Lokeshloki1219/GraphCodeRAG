@@ -101,14 +101,14 @@ def test_a_missing_or_damaged_file_says_load_again(tmp_path):
 
 
 def test_an_unfinished_file_says_load_again_and_is_let_go(tmp_path):
-    for content in (b"", None):
-        clear_clues(tmp_path)
-        if content is None:  # the tables are there, but not all of them
-            db = sqlite3.connect(tmp_path / "clues.sqlite")
-            db.execute("CREATE TABLE changed (past INTEGER, file TEXT, share REAL)")
-            db.close()
+    for missing in ("everything", "load", "piece", "changed", "code", "past"):
+        if missing == "everything":
+            (tmp_path / "clues.sqlite").write_bytes(b"")
         else:
-            (tmp_path / "clues.sqlite").write_bytes(content)
+            write_clues(tmp_path, _chunks(tmp_path, CODE))
+            db = sqlite3.connect(tmp_path / "clues.sqlite")
+            db.execute(f"DROP TABLE {missing}")
+            db.close()
         with pytest.raises(CluesNotLoaded, match="Load it again.") as kept:  # keeps the failed store alive
             ClueStore(tmp_path)
         clear_clues(tmp_path)  # Windows cannot delete a file that is open
@@ -213,11 +213,11 @@ def test_an_index_from_before_the_upgrade_must_be_loaded_again(load_mix):
         MixRetriever("mix")
 
 
-@pytest.mark.parametrize("words_of", ["an older load", "a newer load"])
-def test_words_and_vectors_of_different_loads_must_be_loaded_again(load_mix, tmp_path, words_of):
+@pytest.mark.parametrize("change", [
+    {"m10.py": _function("added", .5)}, {"m0.py": _function("other", .5)}, {"m0.py": _function("f0", .4)}],
+    ids=["added", "renamed", "same name and lines"])
+def test_words_and_vectors_of_different_loads_must_be_loaded_again(load_mix, tmp_path, change):
     load_mix(TEN).close()
-    other = {"m0.py": _function("added", .5) + TEN["m0.py"]} if words_of == "a newer load" else {}
-    chunks = _chunks(tmp_path, other)
-    write_clues(FaissVectorStore("mix").index_dir, chunks if other else chunks[1:])
+    write_clues(FaissVectorStore("mix").index_dir, _chunks(tmp_path, change))
     with pytest.raises(CluesNotLoaded, match="Load it again."):
         MixRetriever("mix")

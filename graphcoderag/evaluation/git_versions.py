@@ -6,8 +6,12 @@ from pathlib import Path
 
 def git(repo, *args, env: dict = None) -> str:
     """Run git in *repo* and return what it prints. Raises CalledProcessError."""
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env={**os.environ, **(env or {})}).stdout
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env={**os.environ, **(env or {})})
+    # Not text=True: that turns a \r in a file name into \n
+    out, error = (text.decode("utf-8", errors="replace") for text in (done.stdout, done.stderr))
+    if done.returncode:
+        raise subprocess.CalledProcessError(done.returncode, done.args, out, error)
+    return out
 
 
 def write_version(repo, commit: str, folder) -> Path:

@@ -197,15 +197,15 @@ def test_odd_messages_and_file_names_are_read_as_they_are(tmp_path):
         return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
                                *args], input=text.encode(), capture_output=True, check=True).stdout.decode().strip()
     git(tmp_path, "init", "-q")
-    names = ["a.py", 'odd"name.py', "two\nlines.py"]
+    names = ["a.py", "carriage\rreturn.py", 'odd"name.py', "two\nlines.py"]
     message = "fix parser\n\na.py\na.py\n\x01remainder\x03"
     parent, expected = [], []
-    for text in (message, "", "last"):
+    for text in (message, "", "lines\r\nof\rall kinds"):
         blob = write("hash-object", "-w", "--stdin", text=f"x = {text!r}\n")
         tree = write("mktree", "-z", text="".join(f"100644 blob {blob}\t{name}\0" for name in names))
         commit = write("commit-tree", tree, *parent, text=text)
         parent = ["-p", commit]
-        expected.insert(0, (text, names))
+        expected.insert(0, (text.replace("\r\n", "\n").replace("\r", "\n"), names))
     assert read_history(tmp_path, commit) == expected
 
 

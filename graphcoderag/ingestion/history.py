@@ -29,7 +29,8 @@ def read_history(folder, commit: str = "HEAD") -> List[Commit]:
     for message in parts:
         next(parts)
         files = "\0".join(takewhile(bool, parts))[1:].split("\0")  # also takes the nothing of the next commit
-        commits.append((message.strip()[:MAX_MESSAGE], [path for path in files if language_of(path)]))
+        message = message.replace("\r\n", "\n").replace("\r", "\n").strip()
+        commits.append((message[:MAX_MESSAGE], [path for path in files if language_of(path)]))
     return commits
 
 
