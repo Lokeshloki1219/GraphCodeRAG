@@ -10,6 +10,7 @@ Usage:
     with MixRetriever(collection_name) as search:
         results, sure = search.retrieve("How does route matching work?")
 """
+import os
 from typing import Dict, List, NamedTuple, Optional
 
 from graphcoderag.retrieval.vector_retriever import RetrievalResult
@@ -60,7 +61,7 @@ class MixRetriever:
         pieces = {i: meta for i, meta in self.store.metadata.items() if not meta["is_child"]}
         if not pieces:
             return Answer([], None)
-        file = {i: meta["file_path"].replace("\\", "/") for i, meta in pieces.items()}
+        file = {i: meta["file_path"].replace(os.sep, "/") for i, meta in pieces.items()}
 
         def place(i):
             return file[i], pieces[i]["start_line"], i

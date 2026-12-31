@@ -206,6 +206,16 @@ def test_a_repo_loaded_by_an_older_version_must_be_loaded_again(loaded):
     assert not call("find_callers", name="echo")[0]
 
 
+def test_a_repo_with_only_long_code_outside_of_functions_is_searched(code):
+    """Such code has words but no vectors."""
+    repo = _repo(code / "settings", {"settings.py": "".join(f"OPTION_{n} = {n}\n" for n in range(200))})
+    call("load_repository", path=str(repo))
+    failed, text = call("search_code", question="OPTION_7")
+    assert not failed and "settings.py" in text
+    (_folder(repo) / "metadata.json").unlink()
+    assert call("search_code", question="OPTION_7", repo=cli_collection(repo))[0]
+
+
 def test_loading_says_when_past_changes_are_missing(code):
     failed, text = call("load_repository", path=_repo(code / "app"))
     assert not failed and "Search will not use past changes" in text

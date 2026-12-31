@@ -154,7 +154,7 @@ def search_code(
     with _working():
         collection = faiss_store.pick_cli_repo(repo)
         with MixRetriever(collection) as search:
-            if search.store.damaged or not search.store.count():
+            if search.store.damaged or not search.store.metadata:
                 raise ValueError(f"The search index of {collection} is missing or incomplete. Load it again.")
             results, sure = search.retrieve(question)
         answer = [_about(collection, "metadata.json"), *([] if sure is None else [LABELS[sure]])]

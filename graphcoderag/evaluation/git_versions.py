@@ -4,11 +4,14 @@ import subprocess
 from pathlib import Path
 
 
+# With these git tells its hooks, and the programs they start, where a repo is
+PLACES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+          "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
+
+
 def git(repo, *args, env: dict = None) -> str:
     """Run git in *repo* and return what it prints. Raises CalledProcessError."""
-    # Not the variables with which git tells its hooks another repo
-    env = {**{name: value for name, value in os.environ.items()
-              if name not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}, **(env or {})}
+    env = {**{name: value for name, value in os.environ.items() if name not in PLACES}, **(env or {})}
     # core.fsmonitor in a repo's settings can name a program
     done = subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false", *args], capture_output=True, env=env)
     # Not text=True: that turns a \r in a file name into \n
@@ -16,6 +19,11 @@ def git(repo, *args, env: dict = None) -> str:
     if done.returncode:
         raise subprocess.CalledProcessError(done.returncode, done.args, out, error)
     return out
+
+
+def is_partial(repo) -> bool:
+    """Whether git left out files when it copied this repo, and downloads them when they are needed."""
+    return ".promisor=true" in git(repo, "config", "--list")
 
 
 def write_version(repo, commit: str, folder) -> Path:

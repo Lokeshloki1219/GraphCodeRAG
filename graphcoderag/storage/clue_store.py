@@ -96,7 +96,7 @@ def write_clues(folder, chunks: list, commits: List[Commit] = ()) -> None:
     db = sqlite3.connect(unfinished)
     try:
         db.executescript(SCHEMA)
-        pieces = [(chunk, chunk.file_path.replace("\\", "/")) for chunk in chunks if not chunk.is_child]
+        pieces = [(chunk, chunk.file_path.replace(os.sep, "/")) for chunk in chunks if not chunk.is_child]
         # Reversed, so that of equal ids the first one stays, as in the vector store
         db.execute("INSERT INTO load VALUES (?)",
                    [fingerprint({chunk.chunk_id: chunk.source_code for chunk, _ in reversed(pieces)})])

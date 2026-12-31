@@ -18,7 +18,7 @@ from graphcoderag.evaluation import benchmark, swebench_runner_v2
 from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
 from graphcoderag.evaluation.questions import HELD_BACK, Question, clean_texts, load_questions
-from graphcoderag.ingestion.history import read_history
+from graphcoderag.ingestion.history import past_changes, read_history
 from graphcoderag.retrieval.mix_retriever import Answer, MixRetriever
 from graphcoderag.storage import embedding, faiss_store
 from graphcoderag.storage.clue_store import ClueStore
@@ -211,11 +211,13 @@ def test_a_git_program_inside_a_repo_is_not_started(tmp_path):
     assert done.stdout.startswith("git version"), done.stdout + done.stderr
 
 
-def test_a_git_hook_does_not_lead_to_another_repo(history, tmp_path, monkeypatch):
+@pytest.mark.parametrize("name, place", [("GIT_DIR", ".git"), ("GIT_COMMON_DIR", ".git"),
+                                         ("GIT_OBJECT_DIRECTORY", ".git/objects")])
+def test_a_git_hook_does_not_lead_to_another_repo(history, tmp_path, monkeypatch, name, place):
     """Git tells its hooks which repo they belong to. A load started there reads another one."""
     other = _new_repo(tmp_path / "other")
     _commit(other, "other", {"b.py": "b = 1\n"})
-    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv(name, str(other / place))
     assert read_history(history[0])[0][0] == "third"
 
 
@@ -226,6 +228,26 @@ def test_reading_past_changes_downloads_nothing(history, tmp_path):
     git(tmp_path, "clone", "-q", "--filter=tree:0", "--no-checkout", repo.as_uri(), "partial")
     with pytest.raises(subprocess.CalledProcessError):  # the lists of files are missing
         read_history(tmp_path / "partial")
+
+
+def test_an_older_git_downloads_nothing_either(history, tmp_path, monkeypatch):
+    """Git before 2.45 has no way to forbid it. It does not know the option and ignores the variable."""
+    repo, _ = history
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(tmp_path, "clone", "-q", "--filter=tree:0", "--no-checkout", repo.as_uri(), "partial")
+    original = subprocess.run
+
+    def older(command, env, **options):
+        if "--no-lazy-fetch" in command:
+            return subprocess.CompletedProcess(command, 129, b"", b"unknown option: --no-lazy-fetch")
+        return original(command, env={k: v for k, v in env.items() if k != "GIT_NO_LAZY_FETCH"}, **options)
+    monkeypatch.setattr(subprocess, "run", older)
+    before = git(tmp_path / "partial", "count-objects", "-v")
+    commits, note = past_changes(tmp_path / "partial")
+    assert commits == [] and "no-lazy-fetch" in note
+    assert git(tmp_path / "partial", "count-objects", "-v") == before
+    assert read_history(repo)[0][0] == "third"  # a full copy keeps its past changes
 
 
 def test_odd_messages_and_file_names_are_read_as_they_are(tmp_path):

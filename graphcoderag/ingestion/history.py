@@ -4,7 +4,7 @@ from itertools import takewhile
 from pathlib import Path
 from typing import List, Tuple
 
-from graphcoderag.evaluation.git_versions import git
+from graphcoderag.evaluation.git_versions import git, is_partial
 from graphcoderag.ingestion.languages import language_of
 from graphcoderag.storage.clue_store import FEWEST_COMMITS, Commit
 
@@ -21,9 +21,10 @@ def read_history(folder, commit: str = "HEAD") -> List[Commit]:
     # --no-show-signature: a repo's settings can name the program that checks signatures
     # --no-mailmap: they can also name a file on another computer
     # shortcut: git has no switch against such a path in include.path, diff.orderFile or alternates
-    log = git(folder, "log", "-z", "--no-merges", "--no-renames", "--no-show-signature", "--no-mailmap",
+    # Git before 2.45 does not know --no-lazy-fetch and stops, which is better than a download
+    log = git(folder, *(["--no-lazy-fetch"] if is_partial(folder) else []), "log", "-z", "--no-merges", "--no-renames", "--no-show-signature", "--no-mailmap",
               "--encoding=UTF-8", "--full-history", "--relative", "--name-only", "-n", str(NEWEST),
-              "--format=%x00%B%x00", commit, "--", ".", env={"GIT_NO_LAZY_FETCH": "1"})
+              "--format=%x00%B%x00", commit, "--", ".")
     # For each commit: nothing, its message, nothing, a new line and its files. No message or name can hold a \0
     parts = iter(log.split("\0"))
     next(parts)

@@ -185,6 +185,13 @@ def test_past_changes_count_in_subfolders(load_mix):
     assert _found(mix.retrieve("invoices"))[0] == "pkg/deep/m.py"
 
 
+def test_a_backslash_in_a_name_stays_where_it_is_no_separator(load_mix, monkeypatch):
+    """On Linux pkg\\m.py can be the name of one file."""
+    monkeypatch.setattr("os.sep", "/")
+    mix = load_mix({**TEN, "pkg\\m.py": _function("last", .1)}, [("invoices", ["pkg\\m.py"])] + OTHER)
+    assert mix.retrieve("invoices").results[0].name == "last"
+
+
 def test_a_large_function_is_found_once_by_its_best_part(load_mix):
     large = _function("large", .1, "    x = 1\n" * 200 + '    y = "like 0.99"\n')
     names = [r.name for r in load_mix({"big.py": large, **TEN}).retrieve("zzz").results]

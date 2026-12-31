@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import List, Set
 
-from graphcoderag.evaluation.git_versions import git, write_version
+from graphcoderag.evaluation.git_versions import git, is_partial, write_version
 from graphcoderag.evaluation.metrics import all_found
 from graphcoderag.ingestion.file_scanner import is_code_file
 from graphcoderag.ingestion.history import how_to_unshallow, read_history
@@ -132,7 +132,7 @@ def main(argv: List[str] = None) -> int:
         return 1
     try:
         shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == "true"
-        if ".promisor=true" in git(repo, "config", "--list"):
+        if is_partial(repo):
             print("This is a partial copy: git may download older files into its .git folder. Nothing else changes.")
         changes = pick_changes(repo)
     except subprocess.CalledProcessError as error:
