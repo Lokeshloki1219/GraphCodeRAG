@@ -23,7 +23,14 @@ def git(repo, *args, env: dict = None) -> str:
 
 def is_partial(repo) -> bool:
     """Whether git left out files when it copied this repo, and downloads them when they are needed."""
-    return ".promisor=true" in git(repo, "config", "--list")
+    # Any value counts: git takes true, yes, on and 1, and older versions name the remote instead
+    try:
+        git(repo, "config", "--get-regexp", r"^(remote\..*\.promisor|extensions\.partialclone)$")
+        return True
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:  # 1: there is no such setting
+            raise
+        return False
 
 
 def write_version(repo, commit: str, folder) -> Path:

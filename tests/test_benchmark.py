@@ -230,12 +230,16 @@ def test_reading_past_changes_downloads_nothing(history, tmp_path):
         read_history(tmp_path / "partial")
 
 
-def test_an_older_git_downloads_nothing_either(history, tmp_path, monkeypatch):
+@pytest.mark.parametrize("name, value", [("remote.origin.promisor", "true"), ("remote.origin.promisor", "yes"),
+                                         ("remote.origin.promisor", "1"), ("extensions.partialClone", "origin")])
+def test_an_older_git_downloads_nothing_either(history, tmp_path, monkeypatch, name, value):
     """Git before 2.45 has no way to forbid it. It does not know the option and ignores the variable."""
     repo, _ = history
     git(repo, "config", "uploadpack.allowFilter", "true")
     git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
     git(tmp_path, "clone", "-q", "--filter=tree:0", "--no-checkout", repo.as_uri(), "partial")
+    git(tmp_path / "partial", "config", "--unset", "remote.origin.promisor")
+    git(tmp_path / "partial", "config", name, value)  # every way to say that files were left out
     original = subprocess.run
 
     def older(command, env, **options):
