@@ -573,6 +573,14 @@ STATIC_DIR.mkdir(exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+@app.middleware("http")
+async def check_for_newer_files(request, call_next):
+    """After an update the browser must not mix old and new page files."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 @app.get("/")
 def serve_frontend():
     index_path = STATIC_DIR / "index.html"

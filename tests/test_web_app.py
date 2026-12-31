@@ -1,5 +1,6 @@
 """What the web page needs from the server. Offline: no model, no download."""
 import pytest
+from fastapi.testclient import TestClient
 
 from graphcoderag.app import api
 from graphcoderag.storage.graph_store import GraphStore
@@ -64,3 +65,10 @@ def test_the_results_page_shows_the_numbers_of_the_readme():
 def test_the_results_page_works_without_result_files(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "RESULTS_DIR", tmp_path)
     assert api.get_evaluation() == {"search": None, "newer": None}
+
+
+def test_browsers_ask_for_newer_page_files():
+    """An old style file with a new map script paints the whole map black."""
+    page = TestClient(api.app)
+    for path in ("/", "/static/styles/graph.css"):
+        assert page.get(path).headers["cache-control"] == "no-cache"
