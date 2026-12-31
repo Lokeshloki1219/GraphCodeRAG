@@ -4,13 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GraphCodeRAG</title>
-<meta name="description" content="Ask questions about a Python repository and see which files the answer came from.">
-<meta name="theme-color" content="#eef1f1">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230d1a1c'/%3E%3Cpath d='M7 17C7 10 17 14 17 7' fill='none' stroke='%23a3b7b6' stroke-width='2'/%3E%3Ccircle cx='7' cy='17' r='3' fill='%2362d0e6'/%3E%3Cpath d='M17 3l4 4-4 4-4-4z' fill='%23ff8552'/%3E%3C/svg%3E">
+<meta name="description" content="A map of a Python repository: what each file uses, what uses it, and where an answer came from.">
+<meta name="theme-color" content="#d9e7ec">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23d9e7ec'/%3E%3Cpath d='M7 17C7 10 17 14 17 7' fill='none' stroke='%2317263c' stroke-width='2'/%3E%3Ccircle cx='7' cy='17' r='3' fill='%23fff' stroke='%2317263c' stroke-width='2'/%3E%3Ccircle cx='17' cy='7' r='4' fill='%23d42a1e'/%3E%3C/svg%3E">
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400..700&family=Overpass+Mono:wght@400..600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..600&display=swap" rel="stylesheet">
 
 <link rel="stylesheet" href="/static/styles/variables.css">
 <link rel="stylesheet" href="/static/styles/layout.css">
@@ -23,7 +23,7 @@
 <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 </head>
-<body data-pane="ask">
+<body data-pane="ask" data-view="map">
 
 <!-- Icons: Lucide (ISC licence), one size and one stroke -->
 <svg hidden>
@@ -33,10 +33,9 @@
   <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
-  <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></symbol>
-  <symbol id="i-send" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"/></symbol>
   <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
-  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></symbol>
+  <symbol id="i-results" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/></symbol>
   <symbol id="i-map" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 15c0-6 12-3 12-6"/></symbol>
   <symbol id="i-ask" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/></symbol>
@@ -46,115 +45,134 @@
   <div class="brand">
     <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
       <path class="logo-line" d="M6 18C6 9 18 15 18 6" pathLength="1"/>
-      <circle class="logo-start" cx="6" cy="18" r="3.5"/>
-      <path class="logo-end" d="m18 1.5 4.5 4.5-4.5 4.5L13.5 6z"/>
+      <circle class="logo-start" cx="6" cy="18" r="3.8"/>
+      <circle class="logo-end" cx="18" cy="6" r="4.6"/>
     </svg>
     <span class="brand-name">GraphCodeRAG</span>
   </div>
 
-  <button class="repo-btn" id="repo-btn" popovertarget="repo-menu" aria-haspopup="true">
+  <button class="pill repo-btn" id="repo-btn" popovertarget="repo-menu" aria-haspopup="true">
     <span class="repo-btn-name" id="repo-name">No repository</span>
     <span class="repo-btn-branch" id="branch-name"></span>
-    <svg class="icon"><use href="#i-down"/></svg>
+    <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
   </button>
   <div class="repo-menu" id="repo-menu" popover>
     <div id="repo-list"></div>
-    <button class="menu-add" id="btn-new"><svg class="icon"><use href="#i-plus"/></svg>Load a repository</button>
+    <button class="menu-add" id="btn-new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Load a repository</button>
   </div>
 
-  <button class="search-btn" id="btn-search">
-    <svg class="icon"><use href="#i-search"/></svg>
-    <span>Search code by meaning</span>
+  <button class="pill files-btn" id="btn-files" aria-expanded="false" aria-controls="files"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>Files</button>
+
+  <div class="pill seg views" id="views" role="tablist" aria-label="View">
+    <button role="tab" id="tab-map" aria-controls="view-map" aria-selected="true">Map</button>
+    <button role="tab" id="tab-code" aria-controls="view-code" aria-selected="false" tabindex="-1">Code</button>
+    <button role="tab" id="tab-results" aria-controls="view-results" aria-selected="false" tabindex="-1">Results</button>
+    <span class="seg-thumb" aria-hidden="true"></span>
+  </div>
+
+  <button class="pill search-btn" id="btn-search" aria-label="Search the code by meaning" title="Search the code (Ctrl K)">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+    <span>Search the code</span>
     <kbd>Ctrl K</kbd>
   </button>
-
-  <p class="status" id="status" role="status"></p>
-  <button class="icon-btn" id="btn-settings" aria-label="Settings" title="Settings"><svg class="icon"><use href="#i-settings"/></svg></button>
+  <button class="pill square" id="btn-settings" aria-label="Settings" title="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
 </header>
 
-<main class="shell" id="shell">
+<main class="shell no-files" id="shell">
+  <!-- Stage: the map fills the window, code and results lie over it -->
+  <section class="stage" id="stage" aria-label="Workspace">
+    <div class="view" id="view-map" role="tabpanel" aria-labelledby="tab-map">
+      <div class="map-area" id="map-area"></div>
+      <div class="map-top">
+        <div class="map-title" id="map-title"></div>
+        <p class="status" id="status" role="status"></p>
+      </div>
+      <div class="map-tools">
+        <select class="kinds" id="kinds" aria-label="Show one kind of link" hidden></select>
+        <button class="icon-btn" id="g-zoom-out" aria-label="Zoom out" title="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button>
+        <button class="icon-btn" id="g-zoom-in" aria-label="Zoom in" title="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button class="icon-btn" id="g-reset" aria-label="Show the whole map" title="Show the whole map"><svg class="icon" aria-hidden="true"><use href="#i-fit"/></svg></button>
+      </div>
+      <div class="map-cards">
+        <div class="map-card route-key" id="route-key" aria-live="polite" hidden></div>
+        <div class="map-card" id="inspector" hidden></div>
+      </div>
+      <div class="map-note" id="map-note" hidden></div>
+    </div>
+
+    <div class="view panel" id="view-code" role="tabpanel" aria-labelledby="tab-code" hidden>
+      <div class="code-title" id="code-title"></div>
+      <div class="code-body" id="code-body" tabindex="0" aria-label="Source code"></div>
+    </div>
+
+    <div class="view panel" id="view-results" role="tabpanel" aria-labelledby="tab-results" hidden>
+      <div class="results" id="results-body"></div>
+    </div>
+  </section>
+
+  <!-- First screen, while no repository is open -->
+  <section class="hello" id="hello" aria-labelledby="hello-title" hidden>
+    <h1 id="hello-title">See who uses what, before you change it</h1>
+    <p>Load a Python repository and get a map of its files: what each one uses, and what uses it. Then ask questions, and see the code behind every answer.</p>
+    <form class="hello-load" id="hello-form" novalidate>
+      <input id="hello-repo" placeholder="https://github.com/pallets/click" aria-label="Git address, or a folder on this computer" autocomplete="off" spellcheck="false" aria-describedby="hello-error">
+      <button class="btn btn-main">Draw the map</button>
+    </form>
+    <p class="error" id="hello-error" role="alert"></p>
+    <div class="hello-more">
+      <p id="hello-again" hidden></p>
+      <p><button class="link-btn" id="hello-branch">Choose a branch</button><button class="link-btn" id="hello-results">See the test results</button></p>
+    </div>
+  </section>
+  <p class="hello-tag" id="hello-tag">Click, a real Python library, drawn as a map</p>
+
   <!-- Files -->
-  <aside class="files" id="files" aria-label="Files">
-    <dl class="counts">
-      <div><dd id="stat-funcs">0</dd><dt>functions</dt></div>
-      <div><dd id="stat-classes">0</dd><dt>classes</dt></div>
-      <div><dd id="stat-edges">0</dd><dt>links</dt></div>
-      <div><dd id="stat-chunks">0</dd><dt>chunks</dt></div>
-    </dl>
+  <aside class="files panel" id="files" aria-label="Files">
     <div class="files-head">
       <h2>Files</h2><span id="file-count"></span>
     </div>
     <input class="field" type="search" id="fsearch" placeholder="Filter files" aria-label="Filter files">
     <div class="files-list" id="flist"></div>
+    <dl class="counts">
+      <div><dt>Functions</dt><dd id="stat-funcs">0</dd></div>
+      <div><dt>Classes</dt><dd id="stat-classes">0</dd></div>
+      <div><dt>Links</dt><dd id="stat-edges">0</dd></div>
+      <div><dt>Searchable pieces</dt><dd id="stat-chunks">0</dd></div>
+    </dl>
   </aside>
 
-  <!-- Stage: map, code or evaluation -->
-  <section class="stage" id="stage" aria-label="Workspace">
-    <div class="stage-bar">
-      <button class="icon-btn" id="btn-files" aria-label="Show or hide files" title="Show or hide files" aria-expanded="true" aria-controls="files"><svg class="icon"><use href="#i-panel"/></svg></button>
-      <div class="seg" id="views" role="tablist" aria-label="View">
-        <button role="tab" id="tab-map" aria-controls="view-map" aria-selected="true">Map</button>
-        <button role="tab" id="tab-code" aria-controls="view-code" aria-selected="false" tabindex="-1">Code</button>
-        <button role="tab" id="tab-evaluation" aria-controls="view-evaluation" aria-selected="false" tabindex="-1">Evaluation</button>
-        <span class="seg-thumb" aria-hidden="true"></span>
-      </div>
-      <div class="stage-title" id="stage-title"></div>
-    </div>
-
-    <div class="view" id="view-map" role="tabpanel" aria-labelledby="tab-map">
-      <div class="kinds" id="kinds" role="group" aria-label="Show one kind of link"></div>
-      <div class="map-area" id="map-area"></div>
-      <div class="map-tools">
-        <button class="icon-btn" id="g-zoom-in" aria-label="Zoom in" title="Zoom in"><svg class="icon"><use href="#i-plus"/></svg></button>
-        <button class="icon-btn" id="g-zoom-out" aria-label="Zoom out" title="Zoom out"><svg class="icon"><use href="#i-minus"/></svg></button>
-        <button class="icon-btn" id="g-reset" aria-label="Show the whole map" title="Show the whole map"><svg class="icon"><use href="#i-fit"/></svg></button>
-      </div>
-      <div class="map-cards">
-        <div class="map-card" id="inspector" hidden></div>
-        <div class="map-card route-key" id="route-key" aria-live="polite" hidden></div>
-      </div>
-      <div class="map-note" id="map-note" hidden></div>
-    </div>
-
-    <div class="view" id="view-code" role="tabpanel" aria-labelledby="tab-code" hidden>
-      <div class="code-body" id="code-body" tabindex="0" aria-label="Source code"></div>
-    </div>
-
-    <div class="view" id="view-evaluation" role="tabpanel" aria-labelledby="tab-evaluation" hidden>
-      <div class="eval-body" id="eval-body"></div>
-    </div>
-  </section>
-
   <!-- Ask -->
-  <section class="ask" id="ask" aria-label="Ask about the code">
+  <section class="ask panel" id="ask" aria-label="Ask about the code">
+    <button class="grip" id="btn-tall" aria-expanded="false" aria-label="Make this panel taller"></button>
     <div class="chat-msgs" id="chat-msgs" aria-live="polite"></div>
     <form class="composer" id="composer">
-      <textarea id="cinput" rows="2" placeholder="Ask about this repository" aria-label="Your question"></textarea>
+      <textarea id="cinput" rows="1" placeholder="Ask about this repository" aria-label="Your question"></textarea>
       <div class="composer-row">
-        <fieldset class="seg" id="mode-toggle">
+        <fieldset class="modes" id="mode-toggle">
           <legend class="sr-only">How to search</legend>
-          <label title="Search by meaning, then follow links in the code"><input type="radio" name="mode" value="hybrid" checked>Hybrid</label>
-          <label title="Search by meaning only"><input type="radio" name="mode" value="vector">Vector</label>
-          <label title="Follow links in the code only"><input type="radio" name="mode" value="graph">Graph</label>
-          <span class="seg-thumb" aria-hidden="true"></span>
+          <label title="Search by meaning, then follow links in the code"><input type="radio" name="mode" value="hybrid" checked><span class="long">Meaning and links</span><span class="short">Both</span></label>
+          <label title="Search by meaning only"><input type="radio" name="mode" value="vector">Meaning</label>
+          <label title="Follow links in the code only"><input type="radio" name="mode" value="graph">Links</label>
         </fieldset>
         <button type="button" class="link-btn" id="btn-demo" hidden>Bug reports</button>
-        <button class="btn-send" id="btn-send" aria-label="Ask" title="Ask (Enter)"><svg class="icon"><use href="#i-send"/></svg></button>
+        <button class="btn btn-main btn-send" id="btn-send" title="Ask (Enter)">Ask</button>
       </div>
     </form>
   </section>
 </main>
 
 <nav class="panes" id="panes" aria-label="Panels">
-  <button data-pane="ask" aria-pressed="true"><svg class="icon"><use href="#i-ask"/></svg>Ask</button>
-  <button data-pane="stage" aria-pressed="false"><svg class="icon"><use href="#i-map"/></svg>Map</button>
-  <button data-pane="files" aria-pressed="false"><svg class="icon"><use href="#i-file"/></svg>Files</button>
+  <button data-pane="ask"><svg class="icon" aria-hidden="true"><use href="#i-ask"/></svg>Ask</button>
+  <button data-view="map"><svg class="icon" aria-hidden="true"><use href="#i-map"/></svg>Map</button>
+  <button data-view="code"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>Code</button>
+  <button data-view="results"><svg class="icon" aria-hidden="true"><use href="#i-results"/></svg>Results</button>
+  <button data-pane="files"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>Files</button>
 </nav>
 
 <!-- Load a repository -->
 <dialog class="dialog" id="load-dialog" aria-labelledby="load-title">
   <form id="load-form" novalidate>
-    <header><h2 id="load-title">Load a repository</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <header><h2 id="load-title">Load a repository</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
     <div class="dialog-body" id="load-fields">
       <label class="field-label" for="input-repo">Git address, or a folder on this computer</label>
       <input class="field" id="input-repo" placeholder="https://github.com/pallets/click" autocomplete="off" spellcheck="false" aria-describedby="load-hint load-error">
@@ -164,9 +182,10 @@
       <p class="error" id="load-error" role="alert"></p>
     </div>
     <div class="dialog-body loading" id="load-progress" hidden>
-      <svg class="loading-art" viewBox="0 0 200 80" aria-hidden="true">
-        <path d="M20 60C60 60 50 20 90 20S130 60 180 40" pathLength="1"/><path d="M20 60C80 74 120 74 180 40" pathLength="1"/><path d="M90 20C100 50 130 20 180 40" pathLength="1"/>
-        <circle cx="20" cy="60" r="7"/><circle cx="90" cy="20" r="9"/><circle cx="130" cy="58" r="5"/><circle cx="180" cy="40" r="8"/>
+      <svg class="loading-art" viewBox="0 0 240 96" aria-hidden="true">
+        <g><path class="shore" d="M22 30Q30 12 62 16T104 38 92 74 46 82 22 30Z"/><path class="shore" d="M148 24Q176 8 204 22T222 60 188 84 150 68 148 24Z"/></g>
+        <path class="way" d="M48 50Q112 8 180 38" pathLength="1"/><path class="way" d="M76 38Q120 70 170 64" pathLength="1"/><path class="way" d="M48 50Q130 96 202 56" pathLength="1"/>
+        <circle cx="48" cy="50" r="8"/><circle cx="76" cy="38" r="5"/><circle cx="72" cy="64" r="4"/><circle cx="180" cy="38" r="6"/><circle cx="170" cy="64" r="5"/><circle cx="202" cy="56" r="7"/>
       </svg>
       <p><strong id="load-what"></strong><br>Downloading, reading the code, linking it and making it searchable.</p>
       <p class="hint">Large repositories take several minutes. You can close this and keep working. <span id="load-time"></span></p>
@@ -178,24 +197,24 @@
 <!-- Search -->
 <dialog class="dialog search" id="search-dialog" aria-label="Search code by meaning">
   <div class="search-head">
-    <svg class="icon"><use href="#i-search"/></svg>
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
     <input id="global-search-input" type="search" placeholder="Describe the code you are looking for" aria-label="Describe the code you are looking for" role="combobox" aria-expanded="true" aria-controls="search-results" autocomplete="off">
-    <button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+    <button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
   <div class="search-results" id="search-results" role="listbox" aria-label="Results"></div>
 </dialog>
 
-<!-- SWE-bench questions -->
+<!-- Bug reports from SWE-bench -->
 <dialog class="dialog wide" id="demo-dialog" aria-labelledby="demo-title">
-  <header><h2 id="demo-title">SWE-bench questions</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button></header>
-  <p class="dialog-intro">Real bug reports. After the answer, you also see which files the developers changed to fix it.</p>
+  <header><h2 id="demo-title">Real bug reports</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+  <p class="dialog-intro">They come from SWE-bench, a public collection. After the answer, you also see which files the developers changed to fix it.</p>
   <div class="demo-list" id="demo-list"></div>
 </dialog>
 
 <!-- Settings -->
 <dialog class="dialog" id="settings-dialog" aria-labelledby="settings-title">
   <form id="settings-form">
-    <header><h2 id="settings-title">Settings</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <header><h2 id="settings-title">Settings</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
     <div class="dialog-body">
       <label class="field-label" for="setting-llm-provider">Who writes the answers</label>
       <select class="field" id="setting-llm-provider">
@@ -223,7 +242,7 @@
 <script defer src="/static/scripts/graph.js"></script>
 <script defer src="/static/scripts/chat.js"></script>
 <script defer src="/static/scripts/settings.js"></script>
-<script defer src="/static/scripts/evaluation.js"></script>
+<script defer src="/static/scripts/results.js"></script>
 <script defer src="/static/scripts/app.js"></script>
 </body>
 </html>

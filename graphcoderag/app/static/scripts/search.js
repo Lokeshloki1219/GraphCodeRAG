@@ -51,7 +51,7 @@ const Search = {
     let problem = '';
     const data = await API.post('/search', { query, top_k: 15 }, m => { problem = m; });
     if (request !== this._last) return;  // a newer search is on its way
-    this._show(data?.results || [], problem || 'Nothing found. Try to describe what the code does.');
+    this._show(data?.results || [], problem || 'Nothing found. Describe what the code does.');
   },
 
   _show(results, message) {

@@ -10,7 +10,7 @@ const CodeViewer = {
   async open({ file, start, end, name }, from) {
     const request = ++this._last;
     Stage.show('code', from);
-    Stage.setTitle('code', this._title(file));
+    $('code-title').innerHTML = this._title(file);
     $('code-body').innerHTML =
       `<div class="bones">${[40, 62, 55, 0, 70, 48, 66, 30, 0, 58, 74, 45].map(w => `<i style="--w:${w}%"></i>`).join('')}</div>`;
 
@@ -31,13 +31,13 @@ const CodeViewer = {
 
   clear() {
     this._last++;
-    Stage.setTitle('code', '');
-    this._empty('No file open', 'Pick a file on the left, or a circle on the map.');
+    $('code-title').innerHTML = '';
+    this._empty('No file open', 'Pick one on the map or in the list of files.');
     Events.emit('file:current', null);
   },
 
   _title(file) {
-    return `<span class="path" title="${escapeHTML(file)}">${escapeHTML(file)}</span>
+    return `<span class="path"><i class="land" style="--land:${Graph.colour(file)}"></i>${escapeHTML(file)}</span>
       <button class="link-btn" data-find="${escapeHTML(file)}">Find on map</button>`;
   },
 

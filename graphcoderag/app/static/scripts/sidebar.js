@@ -10,6 +10,10 @@ const Repos = {
       $('repo-menu').hidePopover();
       Events.emit('workspace:switch', row.dataset.id);
     });
+    $('hello-again').addEventListener('click', (e) => {
+      const id = e.target.closest('button')?.dataset.id;
+      if (id) Events.emit('workspace:switch', id);
+    });
     $('repo-menu').addEventListener('beforetoggle', () => {
       const left = $('repo-btn').getBoundingClientRect().left;
       $('repo-menu').style.left = `${Math.max(8, Math.min(left, innerWidth - 348))}px`;
@@ -21,6 +25,11 @@ const Repos = {
     $('repo-name').textContent = active ? repoName(active.repo) : 'No repository';
     $('branch-name').textContent = active ? active.branch || 'main' : '';
     document.title = active ? `${repoName(active.repo)} - GraphCodeRAG` : 'GraphCodeRAG';
+
+    // The first screen offers the last few again
+    $('hello-again').hidden = !AppState.workspaces.length;
+    $('hello-again').innerHTML = `<span>Open again:</span>${AppState.workspaces.slice(0, 4).map(w =>
+      `<button class="link-btn" data-id="${escapeHTML(w.id)}" title="${escapeHTML(w.repo)}">${escapeHTML(repoName(w.repo))}</button>`).join('')}`;
 
     const open = AppState.workspaces.filter(w => w.status === 'active');
     const closed = AppState.workspaces.filter(w => w.status !== 'active');

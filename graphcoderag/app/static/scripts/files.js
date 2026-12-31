@@ -11,7 +11,6 @@ const Files = {
       // On the map a file is pointed out; anywhere else it is opened
       if (Stage.current === 'map' && AppState.map.nodes.length) Graph.find(row.dataset.path);
       else CodeViewer.open({ file: row.dataset.path });
-      if (innerWidth <= 1180) Stage.toggleFiles(false);
     });
     list.addEventListener('pointerover', (e) => Graph.point(e.target.closest('.file')?.dataset.path));
     list.addEventListener('pointerleave', () => Graph.point(null));
@@ -29,7 +28,8 @@ const Files = {
     $('flist').innerHTML = files.map(f => {
       const folder = f.id.split('/').slice(0, -1).pop();
       return `
-      <button class="file" data-path="${escapeHTML(f.id)}" title="${escapeHTML(f.id)}, ${f.pieces} chunks">
+      <button class="file" data-path="${escapeHTML(f.id)}" title="${escapeHTML(f.id)}, ${f.pieces} functions, classes and other pieces">
+        <i class="land" style="--land:${Graph.colour(f.id)}"></i>
         <span class="file-name">${escapeHTML(f.id.split('/').pop())}${folder ? ` <small>${escapeHTML(folder)}</small>` : ''}</span>
         <span class="file-pieces">${f.pieces}</span>
       </button>`;
@@ -37,13 +37,16 @@ const Files = {
     this._filter();
   },
 
+  /** Only the rows of the list: files on the map have the class `file` too */
+  _rows() { return document.querySelectorAll('#flist .file'); },
+
   _filter() {
     const q = $('fsearch').value.trim().toLowerCase();
-    document.querySelectorAll('.file').forEach(f => { f.hidden = !f.dataset.path.toLowerCase().includes(q); });
+    this._rows().forEach(f => { f.hidden = !f.dataset.path.toLowerCase().includes(q); });
   },
 
   setCurrent(path) {
-    document.querySelectorAll('.file').forEach(f => {
+    this._rows().forEach(f => {
       const on = f.dataset.path === path;
       f.classList.toggle('active', on);
       if (on) f.scrollIntoView({ block: 'nearest' });
@@ -52,7 +55,7 @@ const Files = {
 
   /** Mark the files the last answer came from: `route` maps a path to meaning, links or both */
   _marks(route) {
-    document.querySelectorAll('.file').forEach(f => {
+    this._rows().forEach(f => {
       f.querySelector('.mark')?.remove();
       const how = route.get(f.dataset.path);
       if (how) f.insertAdjacentHTML('afterbegin', `<i class="mark ${how}"></i>`);

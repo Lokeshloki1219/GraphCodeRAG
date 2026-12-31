@@ -16,6 +16,9 @@ const $ = (id) => document.getElementById(id);
 
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+/** Phones and small tablets, where panels come up from below. Same width as in the style sheets. */
+const compact = () => matchMedia('(max-width: 1024px)').matches;
+
 /** Make text safe inside HTML, attributes included */
 const escapeHTML = (value) =>
   String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);

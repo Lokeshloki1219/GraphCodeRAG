@@ -58,11 +58,6 @@ const Chat = {
   clear() { this._waiting = false; this.renderHistory([]); },
 
   _welcome() {
-    if (!AppState.activeWorkspaceId) {
-      return `<div class="welcome"><h2>Ask a codebase how it works</h2>
-        <p>Load a Python repository first. Then ask about it in plain words, and see on the map where each answer came from.</p>
-        <button class="btn btn-main" onclick="Loader.open()">Load a repository</button></div>`;
-    }
     // Suggestions name real files: the biggest one, the most used one, and the two that work together most
     const { nodes, links } = AppState.map;
     const biggest = [...nodes].sort((a, b) => b.pieces - a.pieces)[0];
@@ -80,7 +75,7 @@ const Chat = {
       pair && `How do ${fileLabel(pair[0])} and ${fileLabel(pair[1])} work together?`,
     ].filter(Boolean);
     return `<div class="welcome"><h2>What do you want to know?</h2>
-      <p>The answer lists the code it is based on, and the map shows how that code was found.</p>
+      <p>The answer lists the code it is based on, and the map shows where that code is.</p>
       <div class="ideas">${ideas.map(q => `<button data-ask="${escapeHTML(q)}">${escapeHTML(q)}</button>`).join('')}</div></div>`;
   },
 
@@ -130,14 +125,14 @@ const Chat = {
     this._ready();
     Graph.searching(false);
     const answer = this._answer(data?.response || { content: `[LLM Error] ${problem}` }, true, text);
-    msgs.scrollTo({ top: answer.previousElementSibling.offsetTop - 4, behavior: calm() ? 'auto' : 'smooth' });
+    msgs.scrollTo({ top: answer.previousElementSibling.offsetTop - 28, behavior: calm() ? 'auto' : 'smooth' });
     if (answer.sources.length) Graph.route(answer.sources);
   },
 
   _question(text, fresh) {
     const el = document.createElement('div');
-    el.className = `turn-q${fresh ? ' new' : ''}`;
-    el.innerHTML = escapeHTML(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+    el.className = `turn-q${text.length > 160 ? ' long' : ''}${fresh ? ' new' : ''}`;
+    el.innerHTML = `<div>${escapeHTML(text).replace(/`([^`]+)`/g, '<code>$1</code>')}</div>`;
     $('chat-msgs').append(el);
   },
 
@@ -146,7 +141,8 @@ const Chat = {
     const trace = resp.trace || {};
     const el = document.createElement('div');
     el.className = `turn-a${fresh ? ' new' : ''}`;
-    el.sources = trace.sources || [];
+    // Answers saved by older versions on Windows have \\ in their paths
+    el.sources = (trace.sources || []).map(s => ({ ...s, file: (s.file || '').replaceAll('\\', '/') }));
 
     const failed = content.match(/^(?:\[LLM Error\]|Error:)\s*([\s\S]*)/);
     const body = failed ? this._problem(failed[1], el.sources.length, question) : `<div class="prose">${this._markdown(content)}</div>`;
@@ -176,7 +172,7 @@ const Chat = {
     return `<section class="found"><h3>The developers fixed it in</h3><ul class="sources">${files.map(f => {
       const hit = sources.find(s => s.file === f);
       return `<li><button class="source" data-file="${escapeHTML(f)}" title="${escapeHTML(f)}">
-        <span class="source-name">${escapeHTML(f)}</span><span class="source-score ${hit ? 'hit' : ''}">${hit ? 'found' : 'not in the best matches'}</span></button></li>`;
+        <i class="land" style="--land:${Graph.colour(f)}"></i><span class="source-name">${escapeHTML(f)}</span><span class="source-note ${hit ? 'hit' : ''}">${hit ? 'found' : 'not in the best matches'}</span></button></li>`;
     }).join('')}</ul></section>`;
   },
 
@@ -186,16 +182,14 @@ const Chat = {
     const meaning = trace.vector_count || 0, links = trace.graph_count || 0, total = trace.merged_count || sources.length;
     const how = { vector: ['', 'Found by meaning'], graph: ['links', 'Found through links'], hybrid: ['both', 'Found by meaning and through links'] };
     return `<section class="found">
-      <div class="found-head"><h3>Based on ${total} pieces of code</h3><button class="link-btn show-route">Show on map</button></div>
-      <div class="found-bar" aria-hidden="true">${meaning ? `<i style="--n:${meaning}"></i>` : ''}${links ? `<i class="links" style="--n:${links}"></i>` : ''}</div>
-      <div class="found-key">${meaning ? `<span><i class="mark"></i>${meaning} by meaning only</span>` : ''}${links ? `<span><i class="mark links"></i>${links} through links</span>` : ''}</div>
-      <ul class="sources">${sources.map(s => {
+      <div class="found-head"><h3>Based on ${total} piece${total > 1 ? 's' : ''} of code</h3><button class="link-btn show-route">Show on map</button></div>
+      <div class="found-key">${meaning ? `<span><i class="mark"></i>${meaning} found by meaning</span>` : ''}${links ? `<span><i class="mark links"></i>${links} found through links</span>` : ''}</div>
+      <ul class="sources">${sources.map((s, i) => {
         const [mark, title] = how[s.source] || how.vector;
-        return `<li><button class="source" data-file="${escapeHTML(s.file)}" data-name="${escapeHTML(s.name)}" data-start="${s.start || ''}" data-end="${s.end || ''}" title="${escapeHTML(s.file)}">
+        return `<li style="--i:${i}"><button class="source" data-file="${escapeHTML(s.file)}" data-name="${escapeHTML(s.name)}" data-start="${s.start || ''}" data-end="${s.end || ''}" title="${escapeHTML(s.file)}, score ${(s.score || 0).toFixed(2)}">
           <i class="mark ${mark}" title="${title}"></i><span class="sr-only">${title}:</span>
           <span class="source-name">${escapeHTML(s.name === 'module_level' ? 'top of file' : s.name)}</span>
-          <span class="source-file">${escapeHTML(fileLabel(s.file || ''))}</span>
-          <span class="source-score">${(s.score || 0).toFixed(2)}</span></button></li>`;
+          <span class="source-file"><i class="land" style="--land:${Graph.colour(s.file)}"></i><b>${escapeHTML(fileLabel(s.file))}</b>${s.start ? ` ${s.start}–${s.end}` : ''}</span></button></li>`;
       }).join('')}</ul>
       ${total > sources.length ? `<p class="hint">The ${sources.length} best matches of ${total}</p>` : ''}
     </section>`;

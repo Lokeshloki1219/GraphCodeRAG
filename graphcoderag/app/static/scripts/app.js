@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  [Repos, Files, Graph, Chat, Loader, Search, Settings, Stage, Evaluation].forEach(part => part.init());
+  [Repos, Graph, Files, Chat, Loader, Search, Settings, Stage, Results].forEach(part => part.init());
 
   document.addEventListener('click', (e) => {
     const find = e.target.closest('[data-find]');
@@ -14,7 +14,7 @@
 
   /** `stats` is the /stats answer, null when the server is down */
   function showStatus(stats) {
-    $('status').textContent = !stats ? 'Server not answering' : stats.workspace && !stats.graph ? 'No graph: load this repo again' : '';
+    $('status').textContent = stats ? '' : 'Server not answering';
     $('status').classList.toggle('bad', !stats);
   }
 
@@ -26,9 +26,18 @@
     CodeViewer.clear();
   }
 
+  /** The first screen shows while no repository is open */
+  function hello(on) {
+    document.body.classList.toggle('no-repo', on);
+    $('hello').hidden = !on || Stage.current !== 'map';
+    if (on && Stage.current === 'code') Stage.show('map');
+  }
+  Events.on('stage:shown', () => hello(!AppState.activeWorkspaceId));
+
   Events.on('workspace:switch', async (id) => {
     const mine = ++switches;
     AppState.activeWorkspaceId = id;
+    hello(false);
     const ws = AppState.workspaces.find(w => w.id === id);
     if (ws) ws.status = 'active';  // it may have been reopened from the closed ones
     Events.emit('workspaces:loaded');
@@ -68,6 +77,7 @@
 
   async function showNothing() {
     clearPanels();
+    hello(true);
     Events.emit('map:loaded');
     Events.emit('stats:loaded', {});
     Chat.clear();
@@ -77,7 +87,7 @@
   async function start() {
     const data = await API.get('/workspaces');
     AppState.workspaces = data?.workspaces || [];
-    AppState.activeWorkspaceId = AppState.workspaces.some(w => w.id === data.active_id) ? data.active_id : null;
+    AppState.activeWorkspaceId = AppState.workspaces.some(w => w.id === data?.active_id) ? data.active_id : null;
     Events.emit('workspaces:loaded');
     if (AppState.activeWorkspaceId) Events.emit('workspace:switch', AppState.activeWorkspaceId);
     else showNothing();

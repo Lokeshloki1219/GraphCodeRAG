@@ -5,6 +5,15 @@ const Loader = {
 
   init() {
     $('btn-new').addEventListener('click', () => { $('repo-menu').hidePopover(); this.open(); });
+    $('hello-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const repo = $('hello-repo').value.trim();
+      $('hello-error').textContent = repo ? '' : 'Enter a Git address or a folder.';
+      Events.emit('layout:changed');
+      if (repo) this.load(repo, ''); else $('hello-repo').focus();
+    });
+    $('hello-branch').addEventListener('click', () => { $('input-repo').value = $('hello-repo').value; this.open(); });
+    $('hello-results').addEventListener('click', () => Stage.show('results'));
     $('load-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const repo = $('input-repo').value.trim();
@@ -57,6 +66,7 @@ const Loader = {
       return this._error(problem.replace('Ingestion failed: ', ''));
     }
     $('load-form').reset();
+    $('hello-form').reset();
     $('load-dialog').close();
     Toast.success(`${name} is ready`);
     Events.emit('workspace:reload');

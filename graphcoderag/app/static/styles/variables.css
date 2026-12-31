@@ -1,96 +1,87 @@
 /* Colours, type and motion used everywhere.
-   Two colours carry meaning: "meaning" marks code found by vector search,
-   "links" marks code reached through the code graph. Nothing else uses them. */
+   The page is a sea with paper lying on it. Red means one thing: the answer to what was asked,
+   on the map and in the panels. Folder colours only tell folders apart. */
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
   color-scheme: light;
 
-  /* Light surfaces: files, questions, dialogs */
-  --paper: #eef1f1;
-  --raised: #ffffff;
-  --hover: #e2e8e8;
-  --line: #d3dbdb;
-  --text: #12201f;
-  --text-2: #435452;
-  --text-3: #586966;
+  --sea: #d9e7ec;
+  --wave-1: #cbdee5;
+  --wave-2: #bcd4dd;
+  --wave-3: #a9c8d3;
+  --paper: #ffffff;
+  --wash: #eef3f6;
+  --wash-2: #e1e9ee;
+  --line: #d5dee6;
+  --edge: #8495a8;      /* borders of fields, 3:1 on paper */
+  --ink: #17263c;
+  --ink-2: #44546a;
+  --ink-3: #576779;
+  --ink-sea: #33445a;   /* quiet text that lies on the sea */
+  --red: #d42a1e;
+  --red-ink: #b3241a;   /* the same red as text */
+  --red-wash: #fce9e6;
+  --mark: #fef4f2;      /* lines of code an answer points to */
+  --good: #1c7046;
 
-  /* The stage: map, code and evaluation */
-  --stage: #0d1a1c;
-  --stage-2: #13262a;
-  --stage-3: #1d363b;
-  --stage-line: #28424780;
-  --stage-text: #e6efee;
-  --stage-2nd: #a9bcbb;
-  --stage-3rd: #8ca3a2;
-  --node: #5c7a7e;
-  --route-line: #3a575c;
-
-  --meaning: #0b6f82;
-  --links: #b8420f;
-  --meaning-tint: #d5ecf0;
-  --links-tint: #fbe3d8;
-  --bad: #b3261e;
-  --good: #1c7a4a;
+  /* Folders */
+  --land-0: #f7dc8f;
+  --land-1: #f4b7a4;
+  --land-2: #bfe0a9;
+  --land-3: #9fd8cb;
+  --land-4: #f3c3d6;
+  --land-5: #dcd59c;
+  --land-6: #b7cff0;
 
   /* Code */
-  --code-keyword: #86c5d3;
-  --code-string: #d9c48c;
-  --code-self: #cba9bb;
+  --code-keyword: #1d5a9e;
+  --code-string: #2c6b3c;
+  --code-self: #8a4b12;
 
-  --font: 'Overpass', system-ui, sans-serif;
-  --mono: 'Overpass Mono', ui-monospace, Consolas, monospace;
+  --font: 'Schibsted Grotesk', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
 
   --r-s: 6px;
-  --r-m: 10px;
-  --r-l: 14px;
+  --r-m: 8px;
+  --r-l: 12px;
+  --lift: 0 1px 2px rgb(23 38 60 / .12), 0 4px 14px rgb(23 38 60 / .1);
+  --lift-2: 0 1px 2px rgb(23 38 60 / .12), 0 12px 32px rgb(23 38 60 / .14);
+  --lift-3: 0 24px 64px rgb(23 38 60 / .28);
+  --shade: rgb(23 38 60 / .42);     /* over the page while a dialog is open */
+  --border: rgb(23 38 60 / .4);     /* around the small folder squares */
   --ease: cubic-bezier(.22, 1, .36, 1);
   --quick: 140ms;
   --normal: 240ms;
-  --focus: var(--meaning);
-}
 
-/* Anything inside the stage reads the same names with values made for a dark ground */
-.stage {
-  color-scheme: dark;
-  --raised: var(--stage-2);
-  --hover: var(--stage-3);
-  --line: var(--stage-line);
-  --text: var(--stage-text);
-  --text-2: var(--stage-2nd);
-  --text-3: var(--stage-3rd);
-  --meaning: #62d0e6;
-  --links: #ff8552;
-  --good: #6fd3a0;
-  --bad: #ff9a8f;
+  /* The frame. The map reads where the panels are, so these can change freely. */
+  --gap: 16px;
+  --top: 68px;
+  --ask: 520px;
+  --files: 288px;
 }
 
 html, body { height: 100%; overflow: clip; }
-body {
-  font: 400 15px/1.5 var(--font);
-  background: var(--paper);
-  color: var(--text);
-  display: flex;
-  flex-direction: column;
-  overflow: clip;  /* not hidden: nothing may scroll the whole page */
-  -webkit-font-smoothing: antialiased;
-}
+body { font: 400 15px/1.5 var(--font); background: var(--sea); color: var(--ink); overflow: clip; -webkit-font-smoothing: antialiased; }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button { background: none; border: 0; cursor: pointer; }
-h2, h3 { font-weight: 600; text-wrap: balance; }
+h1, h2, h3, h4 { font-weight: 650; text-wrap: balance; overflow-wrap: break-word; }
 [hidden] { display: none !important; }
 
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-::selection { background: var(--meaning); color: var(--paper); }
-* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+::selection { background: var(--ink); color: var(--paper); }
+* { scrollbar-width: thin; scrollbar-color: var(--wave-3) transparent; }
+input, textarea { caret-color: var(--red); }
 
-.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
 @keyframes appear { from { opacity: 0; } }
+@keyframes draw { from { stroke-dashoffset: 1; } 70%, to { stroke-dashoffset: 0; } }
+@keyframes grow { from { transform: scaleX(0); } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -98,6 +89,7 @@ h2, h3 { font-weight: 600; text-wrap: balance; }
     animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
 }

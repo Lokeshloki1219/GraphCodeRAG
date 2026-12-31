@@ -15,16 +15,16 @@ background of the page and the panels float over it. `Stage` owns which view and
 
 ## Tasks
 
-- [ ] **1. Honest results.** `get_evaluation()` in `api.py` returns `{"comparison": {...}, "newer": {...}}`, counted
+- [x] **1. Honest results.** `get_evaluation()` in `api.py` returns `{"comparison": {...}, "newer": {...}}`, counted
   from `benchmark_148.jsonl` and `benchmark_exam_64.jsonl` with `all_found` and `sign_test`.
   Tests: 148 questions, 79, 100, 103, 7 better, 4 worse, p 0.549; 64 questions, 44, 52, p 0.039; missing files give nulls.
-- [ ] **2. Crashes.** `files.js` looks for rows only inside `#flist`. `chat.js` turns `\` into `/` in saved sources.
-- [ ] **3. Page frame.** `index.html`, `variables.css`, `layout.css`, `components.css`, `tabs.js`, `app.js`:
+- [x] **2. Crashes.** `files.js` looks for rows only inside `#flist`. `chat.js` turns `\` into `/` in saved sources.
+- [x] **3. Page frame.** `index.html`, `variables.css`, `layout.css`, `components.css`, `tabs.js`, `app.js`:
   floating panels, first screen, phone sheet and bar. `Events 'layout:changed'` fires when a panel opens or closes.
-- [ ] **4. Atlas map.** `graph.js`, `graph.css`, `example-map.json`: `Graph._free()` gives the rectangle that no panel
+- [x] **4. Atlas map.** `graph.js`, `graph.css`, `example-map.json`: `Graph._free()` gives the rectangle that no panel
   covers, `Graph.colour(path)` the folder's colour, `Graph.example()` draws Click behind the first screen.
-- [ ] **5. Panels.** `chat.js`, `code-viewer.js`, `evaluation.js` and their styles.
-- [ ] **6. Check.** Every flow in a real browser at 1440, 1180, 768 and 390 px, by keyboard, with reduced motion;
+- [x] **5. Panels.** `chat.js`, `code-viewer.js`, `evaluation.js` and their styles.
+- [x] **6. Check.** Every flow in a real browser at 1440, 1180, 768 and 390 px, by keyboard, with reduced motion;
   no console errors; contrast measured; full test suite.
 
 ## Review focus
