@@ -21,6 +21,7 @@ from collections import defaultdict
 from pathlib import Path
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -50,7 +51,7 @@ def run_query(
     """
     if top_k is None:
         top_k = 15 if vector_only else 10
-    console.print(f"\n[bold cyan]Query:[/bold cyan] {query}")
+    console.print(f"\n[bold cyan]Query:[/bold cyan] {escape(query)}")
     console.print(f"[dim]Mode: {VECTOR_ONLY if vector_only else MIX} | Template: {template} | Top-K: {top_k}[/dim]\n")
 
     # Step 1: Retrieve
@@ -127,10 +128,10 @@ def run_query(
 
         # Show source files referenced
         files = sorted(set(r.file_path for r in results if r.file_path))
-        console.print(f"\n[dim]Source files: {', '.join(files[:10])}[/dim]")
+        console.print(f"\n[dim]Source files: {escape(', '.join(files[:10]))}[/dim]")
 
     except Exception as e:
-        console.print(f"[red]Generation error: {e}[/red]")
+        console.print(f"[red]Generation error: {escape(str(e))}[/red]")
         console.print("[yellow]Showing retrieved context instead:[/yellow]\n")
         _display_context(results)
 
@@ -187,7 +188,7 @@ def run_interactive(collection: str):
                 template = cmd[1:]
                 console.print(f"  Template: {template}")
             else:
-                console.print(f"  [yellow]Unknown command: {cmd}[/yellow]")
+                console.print(f"  [yellow]Unknown command: {escape(cmd)}[/yellow]")
             continue
 
         # Run the query
@@ -215,8 +216,8 @@ def _display_context(results: list):
         name = getattr(r, 'display_name', None) or getattr(r, 'name', '?')
         table.add_row(
             str(i),
-            name[:30],
-            getattr(r, 'file_path', '?'),
+            escape(name[:30]),
+            escape(getattr(r, 'file_path', '?')),
             f"{getattr(r, 'start_line', 0)}-{getattr(r, 'end_line', 0)}",
             getattr(r, 'chunk_type', '?'),
             getattr(r, 'source', '?'),

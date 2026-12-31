@@ -184,6 +184,35 @@ def test_the_command_line_shows_ten_results_and_the_label(tmp_path, monkeypatch,
         assert any(label in text for label in LABELS.values()) is not vector_only
 
 
+def test_square_brackets_are_shown_and_break_nothing(tmp_path, monkeypatch, capsys):
+    """rich reads [x] as a style and fails at [/x]."""
+    repo = _repo(tmp_path / "my [old] app", 'def help(x="[/x]"):\n    pass\n')
+    run_ingestion.run_ingestion(repo)
+    shown = "".join(capsys.readouterr().out.split())
+    assert "my[old]app" in shown and 'defhelp(x="[/x]"):' in shown and "[function]help" in shown
+    monkeypatch.setattr(LLMGenerator, "test_connection", lambda self: 1 / 0)
+    monkeypatch.setattr(run_query, "_display_context", lambda _: None)
+    run_query.run_query('File "[/usr/x.py]" fails in list[int]', pick_cli_repo())
+    assert 'File "[/usr/x.py]" fails in list[int]' in " ".join(capsys.readouterr().out.split())
+
+
+def test_errors_and_file_names_with_square_brackets_are_shown(tmp_path, monkeypatch, capsys):
+    _repo(tmp_path / "app" / "a[b]")
+    run_ingestion.run_ingestion(str(tmp_path / "app"))
+
+    def broken(self):
+        raise RuntimeError("bad [/value]")
+    monkeypatch.setattr(LLMGenerator, "test_connection", broken)
+    capsys.readouterr()
+    run_query.run_query("help", pick_cli_repo())
+    shown = capsys.readouterr().out
+    assert "bad [/value]" in shown and "a[b]" in shown
+    monkeypatch.setattr(faiss_store.FaissVectorStore, "replace", lambda *_: broken(None))
+    with pytest.raises(SystemExit):
+        run_ingestion.run_ingestion(str(tmp_path / "app"))
+    assert "bad [/value]" in capsys.readouterr().out
+
+
 # ── Who calls this, and what does a change affect ──
 
 TOOLS = {

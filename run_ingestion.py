@@ -12,6 +12,7 @@ import sys
 import subprocess
 from pathlib import Path
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from graphcoderag.config import REPOS_DIR
@@ -29,9 +30,9 @@ def clone_repo(repo_url: str) -> Path:
     """Clone a GitHub repository's default branch into data/repos/."""
     target = clone_dir(repo_url)
     if target.exists():
-        console.print(f"[yellow]Repository already exists at {target}, skipping clone.[/yellow]")
+        console.print(f"[yellow]Repository already exists at {escape(str(target))}, skipping clone.[/yellow]")
         return target
-    console.print(f"[blue]Cloning {repo_url} into {target}...[/blue]")
+    console.print(f"[blue]Cloning {escape(repo_url)} into {escape(str(target))}...[/blue]")
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "--depth", "1", repo_url, str(target)], check=True)
     return target
@@ -46,13 +47,13 @@ def run_ingestion(
     console.print(f"\n[bold green]{'=' * 55}[/bold green]")
     console.print(f"[bold green]  GraphCodeRAG Ingestion Pipeline[/bold green]")
     console.print(f"[bold green]{'=' * 55}[/bold green]\n")
-    console.print(f"[dim]Repository: {repo_path}[/dim]\n")
+    console.print(f"[dim]Repository: {escape(repo_path)}[/dim]\n")
 
     console.print("[bold]Step 1/4:[/bold] Parsing Python files with Tree-sitter...")
     repo = parse_repository(repo_path)
     all_chunks = repo.chunks
     for path, error in repo.failed:
-        console.print(f"  [red]Error parsing {path}: {error}[/red]")
+        console.print(f"  [red]Error parsing {escape(f'{path}: {error}')}[/red]")
     if not all_chunks:
         console.print("[red]No Python code found! Check the repo path.[/red]")
         return repo
@@ -76,7 +77,7 @@ def run_ingestion(
                 console.print(f"  Embedding what changed in {len(all_chunks)} chunks...")
                 new, kept = vector_store.replace(all_chunks)
             except Exception as e:
-                console.print(f"  [red]Vector store error: {e}[/red]")
+                console.print(f"  [red]Vector store error: {escape(str(e))}[/red]")
                 sys.exit(1)
             console.print(f"  [green]Done![/green] Embedded {new:,} pieces, kept {kept:,}\n")
 
@@ -133,9 +134,9 @@ def run_ingestion(
             lines = chunk.source_code.split("\n")
             preview = lines[0][:80] if lines else ""
             console.print(
-                f"  [{chunk.chunk_type}] [cyan]{chunk.display_name}[/cyan] "
-                f"({chunk.file_path}:{chunk.start_line}-{chunk.end_line}) "
-                f"-- {preview}..."
+                f"  \\[{chunk.chunk_type}] [cyan]{escape(chunk.display_name)}[/cyan] "
+                f"({escape(chunk.file_path)}:{chunk.start_line}-{chunk.end_line}) "
+                f"-- {escape(preview)}..."
             )
 
     return repo
