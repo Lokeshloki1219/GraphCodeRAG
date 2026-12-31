@@ -18,6 +18,7 @@ class ParsedRepo:
     links: List[Link] = field(default_factory=list)
     counts: Dict[str, int] = field(default_factory=dict)
     failed: List[Tuple[str, str]] = field(default_factory=list)  # rel_path, error text
+    past_note: str = ""  # why search will not use past changes, set by run_ingestion
 
 
 def parse_repository(repo_path: str) -> ParsedRepo:

@@ -95,9 +95,10 @@ def ensure_baseline_ingested(repo_key: str, path: str = None) -> str:
     return col
 
 
-def ensure_ast_ingested(repo_key: str, path: str = None) -> str:
-    """Index the repo with AST chunking and store its graph (Pipeline B)."""
+def ensure_ast_ingested(repo_key: str, path: str = None, commits: list = ()) -> str:
+    """Index the repo with AST chunking, and store its graph and its words with those of these past commits."""
     from graphcoderag.ingestion.pipeline import parse_repository
+    from graphcoderag.storage.clue_store import clear_clues, write_clues
     from graphcoderag.storage.graph_store import GraphStore
 
     col = f"swebench_{repo_key}_faiss"
@@ -108,10 +109,13 @@ def ensure_ast_ingested(repo_key: str, path: str = None) -> str:
     if not repo.links:
         raise RuntimeError(f"No links in {repo_key}; hybrid results would be vector-only")
 
-    with GraphStore(_store(col).index_dir, create=True) as graph:
+    folder = _store(col).index_dir
+    clear_clues(folder)
+    with GraphStore(folder, create=True) as graph:
         graph.clear()
         _sync_store(col, repo.chunks)
         graph.replace(repo.chunks, repo.links, repo.counts)
+    write_clues(folder, repo.chunks, commits)
     return col
 
 

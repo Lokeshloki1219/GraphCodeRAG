@@ -11,7 +11,7 @@ from mcp import Client
 import run_mcp
 from graphcoderag.ingestion import pipeline
 from graphcoderag.ingestion.file_scanner import FileInfo
-from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+from graphcoderag.retrieval.mix_retriever import LABELS, MixRetriever
 from graphcoderag.storage import faiss_store
 from graphcoderag.storage.faiss_store import cli_collection, cli_repos
 
@@ -182,14 +182,43 @@ def test_every_answer_names_the_repo_and_when_it_was_loaded(loaded):
 
 
 def test_search_gives_the_usual_results_in_their_order(loaded):
-    search = HybridRetriever(collection_name=cli_collection(loaded))
-    expected = [f"{r.name} {Path(r.file_path).as_posix()}:{r.start_line}-{r.end_line}"
-                for r in search.retrieve("how is a box closed?")]
-    search.close()
+    with MixRetriever(cli_collection(loaded)) as search:
+        expected = [f"{r.name} {Path(r.file_path).as_posix()}:{r.start_line}-{r.end_line}"
+                    for r in search.retrieve("how is a box closed?").results]
     failed, text = call("search_code", question="how is a box closed?")
     found = [re.fullmatch(r"\d+\. (.+) \(\w+\)", line) for line in _lines(text)]
     assert not failed and expected and [m[1] for m in found if m] == expected
     assert "def echo():\n    pass" in text
+
+
+def test_search_says_whether_its_first_result_can_be_trusted(loaded, code):
+    lines = _lines(call("search_code", question="echo")[1])
+    assert not set(lines) & set(LABELS.values())  # 3 files: too few for a label
+    call("load_repository", path=_repo(code / "many", {f"m{i}.py": f"def f{i}():\n    pass\n" for i in range(12)}))
+    failed, text = call("search_code", question="f1", repo="many")
+    assert not failed and _lines(text)[1] in LABELS.values()
+
+
+def test_a_repo_loaded_by_an_older_version_must_be_loaded_again(loaded):
+    (_folder(loaded) / "clues.sqlite").unlink()
+    failed, text = call("search_code", question="echo")
+    assert failed and "Load it again with load_repository." in text
+    assert not call("find_callers", name="echo")[0]
+
+
+def test_a_repo_with_only_long_code_outside_of_functions_is_searched(code):
+    """Such code has words but no vectors."""
+    repo = _repo(code / "settings", {"settings.py": "".join(f"OPTION_{n} = {n}\n" for n in range(200))})
+    call("load_repository", path=str(repo))
+    failed, text = call("search_code", question="OPTION_7")
+    assert not failed and "settings.py" in text
+    (_folder(repo) / "metadata.json").unlink()
+    assert call("search_code", question="OPTION_7", repo=cli_collection(repo))[0]
+
+
+def test_loading_says_when_past_changes_are_missing(code):
+    failed, text = call("load_repository", path=_repo(code / "app"))
+    assert not failed and "Search will not use past changes" in text
 
 
 def test_long_code_is_cut_and_says_so(code):

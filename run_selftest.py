@@ -21,9 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import List, Set
 
-from graphcoderag.evaluation.git_versions import git, write_version
+from graphcoderag.evaluation.git_versions import git, is_partial, write_version
 from graphcoderag.evaluation.metrics import all_found
 from graphcoderag.ingestion.file_scanner import is_code_file
+from graphcoderag.ingestion.history import how_to_unshallow, read_history
 from graphcoderag.storage.faiss_store import FaissVectorStore, _source, pick_cli_repo
 
 QUESTIONS, FEWEST, TOP = 30, 10, 10
@@ -59,8 +60,9 @@ def pick_changes(repo: Path, limit: int = QUESTIONS) -> List[Change]:
     inside = Counter(folder for path in code for folder in PurePosixPath(path).parents)
     main_folders = {folder for folder, files in inside.items() if files > len(code) / 2}
 
-    log = git(repo, "-c", "core.quotepath=false", "log", f"-{NEWEST}", "--no-merges", "--no-renames", "--relative",
-              "--name-status", "--format=%x01%H%x02%an%x02%s", "--", ".")
+    log = git(repo, "-c", "core.quotepath=false", "log", f"-{NEWEST}", "--no-merges", "--no-renames",
+              "--no-show-signature", "--no-mailmap", "--relative", "--name-status",
+              "--format=%x01%H%x02%an%x02%s", "--", ".")
     changes = []
     for entry in log.split("\x01")[1:]:
         head, *lines = entry.strip().split("\n")
@@ -84,9 +86,8 @@ def pick_changes(repo: Path, limit: int = QUESTIONS) -> List[Change]:
 
 def _ask(changes: List[Change], repo: Path, loaded: Path) -> tuple:
     """Search every change in its own version. Returns the files found per change, and the errors."""
-    from graphcoderag.evaluation.benchmark import no_fallbacks
     from graphcoderag.evaluation.swebench_runner_v2 import ensure_ast_ingested
-    from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+    from graphcoderag.retrieval.mix_retriever import MixRetriever
 
     prefix = git(repo, "rev-parse", "--show-prefix").strip()
     key = f"selftest_{loaded.name}"
@@ -101,14 +102,11 @@ def _ask(changes: List[Change], repo: Path, loaded: Path) -> tuple:
                 print(f"\r  {number} of {len(changes)} ", end="", flush=True)
                 try:
                     code = write_version(repo, f"{change.commit}~1", Path(folder) / str(tries)) / prefix
+                    earlier = read_history(repo, f"{change.commit}~1")  # never the change itself
                     with contextlib.redirect_stdout(io.StringIO()):
-                        collection = ensure_ast_ingested(key, str(code))
-                    search = HybridRetriever(collection_name=collection)
-                    try:
-                        with no_fallbacks():
-                            results = search.retrieve(change.title, final_top_k=TOP)
-                    finally:
-                        search.close()
+                        collection = ensure_ast_ingested(key, str(code), earlier)
+                    with MixRetriever(collection) as search:
+                        results = search.retrieve(change.title, top_k=TOP).results
                     found.append((change, [r.file_path for r in results]))
                 except Exception as error:
                     errors.append(getattr(error, "stderr", None) or str(error))
@@ -134,7 +132,7 @@ def main(argv: List[str] = None) -> int:
         return 1
     try:
         shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == "true"
-        if ".promisor=true" in git(repo, "config", "--list"):
+        if is_partial(repo):
             print("This is a partial copy: git may download older files into its .git folder. Nothing else changes.")
         changes = pick_changes(repo)
     except subprocess.CalledProcessError as error:
@@ -146,8 +144,7 @@ def main(argv: List[str] = None) -> int:
     if len(changes) < FEWEST:
         print(f"Only {len(changes)} past changes can be used as questions, {FEWEST} are needed.")
         if shallow:
-            print("This copy was downloaded without its history. This command gets it:\n"
-                  f'  git -C "{repo}" fetch --unshallow')
+            print(how_to_unshallow(repo))
         return 1
 
     print(f"Testing search on {len(changes)} past changes of {repo.name}\n"

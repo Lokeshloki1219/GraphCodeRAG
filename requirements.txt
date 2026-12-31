@@ -15,6 +15,7 @@ faiss-cpu>=1.7.4
 
 # === Embeddings ===
 sentence-transformers>=2.2.0
+scikit-learn>=1.0       # list of common words
 einops>=0.7.0           # used by CodeRankEmbed's model code
 
 # === LLM ===

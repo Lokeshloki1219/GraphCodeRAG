@@ -1,11 +1,17 @@
 """Tests for the command line tools. Fast and offline."""
+import os
+import runpy
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 import run_ingestion
 import run_query
+from graphcoderag.generation.generator import LLMGenerator
+from graphcoderag.retrieval.mix_retriever import LABELS, MixRetriever
 from graphcoderag.storage import faiss_store
+from graphcoderag.storage.clue_store import InUse, CluesNotLoaded, clear_clues, write_clues
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection, cli_repos, pick_cli_repo
 from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
 
@@ -126,6 +132,162 @@ def test_an_empty_folder_does_not_erase_the_previous_load(tmp_path):
         assert graph.find("run")
 
 
+def test_a_load_that_stops_halfway_must_be_done_again(tmp_path, monkeypatch):
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    monkeypatch.setattr(GraphStore, "replace", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        run_ingestion.run_ingestion(repo)
+    with pytest.raises(CluesNotLoaded):
+        MixRetriever(cli_collection(repo))
+
+
+def test_skip_vector_keeps_the_word_index(tmp_path):
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    file = FaissVectorStore(cli_collection(repo)).index_dir / "clues.sqlite"
+    before = file.read_bytes()
+    _repo(tmp_path / "app", "def fresh():\n    pass\n")
+    run_ingestion.run_ingestion(repo, skip_vector=True)
+    assert file.read_bytes() == before
+
+
+def test_a_first_load_with_skip_vector_says_that_questions_need_more(tmp_path, capsys):
+    repo = _repo(tmp_path / "app")
+    for number in (1, 0):
+        run_ingestion.run_ingestion(repo, skip_vector=True)
+        assert capsys.readouterr().out.count("Load again without --skip-vector") == number
+        run_ingestion.run_ingestion(repo)
+        capsys.readouterr()
+
+
+# ── Questions ──
+
+def test_a_question_to_an_older_load_says_what_to_do(tmp_path, capsys):
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    clear_clues(FaissVectorStore(cli_collection(repo)).index_dir)
+    run_query.run_query("help", cli_collection(repo))
+    assert "Load it again." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("vector_only", [False, True])
+def test_a_question_to_a_damaged_index_says_what_to_do(tmp_path, capsys, vector_only):
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    FaissVectorStore(cli_collection(repo)).index_path.write_bytes(b"cut off")
+    capsys.readouterr()
+    run_query.run_query("help", cli_collection(repo), vector_only=vector_only)
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "Load it again." in shown and "Found" not in shown
+
+
+def test_a_damaged_word_index_does_not_end_the_session(tmp_path, monkeypatch, capsys):
+    """Some damage only shows when a word is looked up."""
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    db = sqlite3.connect(FaissVectorStore(cli_collection(repo)).index_dir / "clues.sqlite")
+    db.execute("DELETE FROM code_data WHERE id > 10")
+    db.commit()
+    db.close()
+    MixRetriever(cli_collection(repo)).close()  # not noticed when it is opened
+    typed = iter(["help", "/quit"])
+    monkeypatch.setattr(run_query.console, "input", lambda _: next(typed))
+    capsys.readouterr()
+    run_query.run_interactive(cli_collection(repo))
+    shown = capsys.readouterr().out
+    assert "Load it again." in shown and "Goodbye!" in shown
+
+
+@pytest.mark.parametrize("vector_only", [False, True])
+def test_a_repo_can_be_loaded_while_an_answer_is_written(tmp_path, monkeypatch, vector_only):
+    repo, loads = _repo(tmp_path / "app"), []
+    run_ingestion.run_ingestion(repo)
+    monkeypatch.setattr(LLMGenerator, "test_connection", lambda self: loads.append(run_ingestion.run_ingestion(repo)))
+    run_query.run_query("help", cli_collection(repo), vector_only=vector_only)
+    assert len(loads) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to delete a file that is open")
+def test_loading_during_a_search_stops_with_a_reason_and_changes_nothing(tmp_path, monkeypatch, capsys):
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    _repo(tmp_path / "app", "def fresh():\n    pass\n")
+    with MixRetriever(cli_collection(repo)) as search:
+        monkeypatch.setattr("sys.argv", ["run_ingestion.py", "--repo-path", repo])
+        with pytest.raises(SystemExit) as stopped:
+            runpy.run_path(run_ingestion.__file__, run_name="__main__")
+        with pytest.raises(InUse):  # when the new file is put in its place
+            write_clues(search.store.index_dir, [])
+    assert stopped.value.code == 1 and "Try again" in capsys.readouterr().out
+    with MixRetriever(cli_collection(repo)) as search, _graph(repo) as graph:
+        assert search.retrieve("help").results and graph.find("run")
+
+
+@pytest.mark.parametrize("step", ["old vectors", "vectors", "words"])
+def test_only_one_load_of_a_repo_at_a_time(tmp_path, monkeypatch, step):
+    """Two would write the same files."""
+    repo, second = _repo(tmp_path / "app"), []
+    run_ingestion.run_ingestion(repo)
+    place, name = {"old vectors": (faiss_store.faiss, "read_index"), "vectors": (FaissVectorStore, "replace"),
+                   "words": (run_ingestion, "past_changes")}[step]
+    original = getattr(place, name)
+
+    def meanwhile(*args):
+        if not second:
+            second.append("started")
+            with pytest.raises(InUse, match="being loaded right now"):
+                run_ingestion.run_ingestion(repo)
+            run_ingestion.run_ingestion(_repo(tmp_path / "another"))  # is not in the way
+        return original(*args)
+    monkeypatch.setattr(place, name, meanwhile)
+    run_ingestion.run_ingestion(repo)
+    assert second
+    run_ingestion.run_ingestion(repo)  # the first one is done
+
+
+def test_the_command_line_shows_ten_results_and_the_label(tmp_path, monkeypatch, capsys):
+    for i in range(12):
+        _repo(tmp_path / "app" / f"m{i}", f"def f{i}():\n    pass\n")
+    run_ingestion.run_ingestion(str(tmp_path / "app"))
+    monkeypatch.setattr(LLMGenerator, "test_connection", lambda self: False)
+    for vector_only, found in ((False, 10), (True, 12)):
+        capsys.readouterr()
+        run_query.run_query("f1", pick_cli_repo(), vector_only=vector_only)
+        text = " ".join(capsys.readouterr().out.split())
+        assert f"Found {found} chunks" in text
+        assert any(label in text for label in LABELS.values()) is not vector_only
+
+
+def test_square_brackets_are_shown_and_break_nothing(tmp_path, monkeypatch, capsys):
+    """rich reads [x] as a style and fails at [/x]."""
+    repo = _repo(tmp_path / "my [old] app", 'def help(x="[/x]"):\n    pass\n')
+    run_ingestion.run_ingestion(repo)
+    shown = "".join(capsys.readouterr().out.split())
+    assert "my[old]app" in shown and 'defhelp(x="[/x]"):' in shown and "[function]help" in shown
+    monkeypatch.setattr(LLMGenerator, "test_connection", lambda self: 1 / 0)
+    monkeypatch.setattr(run_query, "_display_context", lambda _: None)
+    run_query.run_query('File "[/usr/x.py]" fails in list[int]', pick_cli_repo())
+    assert 'File "[/usr/x.py]" fails in list[int]' in " ".join(capsys.readouterr().out.split())
+
+
+def test_errors_and_file_names_with_square_brackets_are_shown(tmp_path, monkeypatch, capsys):
+    _repo(tmp_path / "app" / "a[b]")
+    run_ingestion.run_ingestion(str(tmp_path / "app"))
+
+    def broken(self):
+        raise RuntimeError("bad [/value]")
+    monkeypatch.setattr(LLMGenerator, "test_connection", broken)
+    capsys.readouterr()
+    run_query.run_query("help", pick_cli_repo())
+    shown = capsys.readouterr().out
+    assert "bad [/value]" in shown and "a[b]" in shown
+    monkeypatch.setattr(faiss_store.FaissVectorStore, "replace", lambda *_: broken(None))
+    with pytest.raises(SystemExit):
+        run_ingestion.run_ingestion(str(tmp_path / "app"))
+    assert "bad [/value]" in capsys.readouterr().out
+
+
 # ── Who calls this, and what does a change affect ──
 
 TOOLS = {
@@ -242,3 +404,10 @@ def test_questions_need_a_loaded_graph(tmp_path, capsys):
     capsys.readouterr()
     assert run_query.show_impact("run") == 1
     assert "Load it again" in capsys.readouterr().out
+
+
+def test_a_question_needs_at_least_one_result(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["run_query.py", "--query", "x", "--top-k", "0"])
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(run_query.__file__, run_name="__main__")
+    assert stopped.value.code == 2 and "at least 1" in capsys.readouterr().err

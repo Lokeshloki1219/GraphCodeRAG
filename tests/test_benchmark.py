@@ -1,9 +1,11 @@
 """Tests for old versions, questions, the benchmark and the self-test. Fast and offline."""
 import json
+import os
 import re
 import shutil
 import socket
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,12 +14,14 @@ import pytest
 
 import run_ingestion
 import run_selftest
-from graphcoderag.evaluation import benchmark
+from graphcoderag.evaluation import benchmark, swebench_runner_v2
 from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
-from graphcoderag.evaluation.questions import Question, clean_texts, load_questions
-from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+from graphcoderag.evaluation.questions import HELD_BACK, Question, clean_texts, load_questions
+from graphcoderag.ingestion.history import past_changes, read_history
+from graphcoderag.retrieval.mix_retriever import Answer, MixRetriever
 from graphcoderag.storage import embedding, faiss_store
+from graphcoderag.storage.clue_store import ClueStore
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
 
 pytestmark = pytest.mark.usefixtures("sandbox")
@@ -113,6 +117,164 @@ def test_a_partial_copy_gets_its_files(history, tmp_path):
     git(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", repo.as_uri(), "partial")
     code = write_version(tmp_path / "partial", commits[0], tmp_path / "v")
     assert "def one" in (code / "app.py").read_text() and (code / "old.py").exists()
+
+
+# ── Past changes ──
+
+def test_past_changes_come_newest_first_with_their_python_files(history):
+    repo, (first, second, _) = history
+    before = _state(repo)
+    assert read_history(repo) == [("third", ["old.py"]), ("second", ["app.py"]), ("first", ["app.py", "old.py"])]
+    assert read_history(repo, second) == [("second", ["app.py"]), ("first", ["app.py", "old.py"])]  # nothing later
+    assert _state(repo) == before
+
+
+def test_past_changes_of_a_subfolder(tmp_path):
+    repo = _new_repo(tmp_path / "repo")
+    _commit(repo, "inside", {"src/pkg/a.py": "a = 1\n", "b.py": "b = 1\n"})
+    _commit(repo, "outside", {"b.py": "b = 2\n"})
+    assert read_history(repo / "src") == [("inside", ["pkg/a.py"])]
+
+
+def test_past_changes_in_any_alphabet_are_read_and_cut(tmp_path):
+    repo = _new_repo(tmp_path / "repo")
+    _commit(repo, "Исправить ошибку 🐛 " + "x" * 2000, {"é.py": "a = 1\n"})
+    ((message, files),) = read_history(repo)
+    assert message.startswith("Исправить ошибку 🐛") and len(message) == 1000 and files == ["é.py"]
+
+
+def test_merges_are_not_past_changes_but_what_they_join_is(package):
+    git(package, "checkout", "-q", "-b", "side")
+    _commit(package, "On the side", {"pkg/one.py": "a = 1\n"})
+    git(package, "checkout", "-q", "main")
+    git(package, "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+        "merge", "-q", "--no-ff", "-m", "Join", "side")
+    assert sorted(message for message, _ in read_history(package)) == ["On the side", "start"]
+
+
+def test_a_change_that_a_merge_dropped_is_still_a_past_change(package):
+    git(package, "checkout", "-q", "-b", "side")
+    _commit(package, "On the side", {"pkg/one.py": "a = 1\n"})
+    git(package, "checkout", "-q", "main")
+    git(package, "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+        "merge", "-q", "-s", "ours", "-m", "Join", "side")
+    assert "On the side" in [message for message, _ in read_history(package)]
+
+
+def test_a_renamed_file_counts_under_both_names(history):
+    repo, _ = history
+    text = (repo / "app.py").read_text()
+    _commit(repo, "rename", {"app.py": None, "new.py": text})
+    assert read_history(repo)[0] == ("rename", ["app.py", "new.py"])
+
+
+@pytest.fixture
+def program_starts(history, tmp_path, monkeypatch):
+    """Lets the settings of the history repo name a program, and tells whether git started it."""
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)  # conftest.py switches one of these settings off
+    repo, _ = history
+    program = tmp_path / "program.sh"
+    program.write_text(f"#!/bin/sh\ntouch '{(tmp_path / 'it ran').as_posix()}'\n", newline="\n")
+    program.chmod(0o755)
+    signed = git(repo, "cat-file", "commit", "HEAD").replace(
+        "\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n", 1)
+    (tmp_path / "commit").write_text(signed, newline="\n")
+    git(repo, "reset", "-q", "--soft", git(repo, "hash-object", "-t", "commit", "-w", tmp_path / "commit").strip())
+    git(repo, "config", "gpg.program", program.as_posix())
+    git(repo, "config", "log.showSignature", "true")
+    git(repo, "config", "core.fsmonitor", f"'{program.as_posix()}'")  # run by a shell
+
+    def ran():
+        there = (tmp_path / "it ran").exists()
+        (tmp_path / "it ran").unlink(missing_ok=True)
+        return there
+    for command in ("log", "ls-files"):  # without care, the program starts
+        subprocess.run(["git", "-C", str(repo), command], check=True, capture_output=True)
+        assert ran()
+    return ran
+
+
+def test_a_repo_cannot_start_its_own_program(history, program_starts):
+    repo, _ = history
+    assert read_history(repo)[0] == ("third", ["old.py"]) and not program_starts()
+    run_selftest.pick_changes(repo)
+    assert not program_starts()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows looks for programs in the current folder")
+def test_a_git_program_inside_a_repo_is_not_started(tmp_path):
+    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", tmp_path / "git.exe")
+    env = {name: value for name, value in os.environ.items() if name.lower() != "nodefaultcurrentdirectoryinexepath"}
+    code = "import graphcoderag, subprocess; subprocess.run(['git', '--version'], check=True)"
+    done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True,
+                          env={**env, "PYTHONPATH": str(Path(run_selftest.__file__).parent)})
+    assert done.stdout.startswith("git version"), done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("name, place", [("GIT_DIR", ".git"), ("GIT_COMMON_DIR", ".git"),
+                                         ("GIT_OBJECT_DIRECTORY", ".git/objects")])
+def test_a_git_hook_does_not_lead_to_another_repo(history, tmp_path, monkeypatch, name, place):
+    """Git tells its hooks which repo they belong to. A load started there reads another one."""
+    other = _new_repo(tmp_path / "other")
+    _commit(other, "other", {"b.py": "b = 1\n"})
+    monkeypatch.setenv(name, str(other / place))
+    assert read_history(history[0])[0][0] == "third"
+
+
+def test_reading_past_changes_downloads_nothing(history, tmp_path):
+    repo, _ = history
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(tmp_path, "clone", "-q", "--filter=tree:0", "--no-checkout", repo.as_uri(), "partial")
+    with pytest.raises(subprocess.CalledProcessError):  # the lists of files are missing
+        read_history(tmp_path / "partial")
+
+
+@pytest.mark.parametrize("name, value", [("remote.origin.promisor", "true"), ("remote.origin.promisor", "yes"),
+                                         ("remote.origin.promisor", "1"), ("extensions.partialClone", "origin")])
+def test_an_older_git_downloads_nothing_either(history, tmp_path, monkeypatch, name, value):
+    """Git before 2.45 has no way to forbid it. It does not know the option and ignores the variable."""
+    repo, _ = history
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(tmp_path, "clone", "-q", "--filter=tree:0", "--no-checkout", repo.as_uri(), "partial")
+    git(tmp_path / "partial", "config", "--unset", "remote.origin.promisor")
+    git(tmp_path / "partial", "config", name, value)  # every way to say that files were left out
+    original = subprocess.run
+
+    def older(command, env, **options):
+        if "--no-lazy-fetch" in command:
+            return subprocess.CompletedProcess(command, 129, b"", b"unknown option: --no-lazy-fetch")
+        return original(command, env={k: v for k, v in env.items() if k != "GIT_NO_LAZY_FETCH"}, **options)
+    monkeypatch.setattr(subprocess, "run", older)
+    before = git(tmp_path / "partial", "count-objects", "-v")
+    commits, note = past_changes(tmp_path / "partial")
+    assert commits == [] and "no-lazy-fetch" in note
+    assert git(tmp_path / "partial", "count-objects", "-v") == before
+    assert read_history(repo)[0][0] == "third"  # a full copy keeps its past changes
+
+
+def test_odd_messages_and_file_names_are_read_as_they_are(tmp_path):
+    """Windows cannot store such names, but the history of a repo from Linux can hold them."""
+    def write(*args, text):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+                               *args], input=text.encode(), capture_output=True, check=True).stdout.decode().strip()
+    git(tmp_path, "init", "-q")
+    names = ["a.py", "carriage\rreturn.py", 'odd"name.py', "two\nlines.py"]
+    message = "fix parser\n\na.py\na.py\n\x01remainder\x03"
+    parent, expected = [], []
+    for text in (message, "", "lines\r\nof\rall kinds"):
+        blob = write("hash-object", "-w", "--stdin", text=f"x = {text!r}\n")
+        tree = write("mktree", "-z", text="".join(f"100644 blob {blob}\t{name}\0" for name in names))
+        commit = write("commit-tree", tree, *parent, text=text)
+        parent = ["-p", commit]
+        expected.insert(0, (text.replace("\r\n", "\n").replace("\r", "\n"), names))
+    assert read_history(tmp_path, commit) == expected
+
+
+def test_no_past_changes_without_a_git_repo(tmp_path):
+    with pytest.raises(subprocess.CalledProcessError):
+        read_history(tmp_path)
 
 
 # ── Questions and what counts as right ──
@@ -271,6 +433,32 @@ def test_a_failed_version_leaves_nothing_for_the_next(project, tmp_path, monkeyp
     assert {path for path, _ in rows["q2"]["found"]["A"]} == {"app.py"}
 
 
+def test_only_changes_before_the_question_are_used(project, tmp_path, monkeypatch):
+    first, last = project[1]
+    given, load = [], benchmark.ensure_ast_ingested
+
+    def watched(key, path, commits):
+        given.append([message for message, _ in commits])
+        return load(key, path, commits)
+    monkeypatch.setattr(benchmark, "ensure_ast_ingested", watched)
+    rows = _run(project, tmp_path / "r.jsonl", _question(1, first), _question(2, last))
+    assert given == [["one"], ["two", "one"]]
+    assert rows["q1"]["past"] is False and "sure" in rows["q1"] and rows["q1"]["found"]["mix"]
+
+
+def test_a_failed_history_is_not_a_result(project, tmp_path, monkeypatch):
+    def fail(*_):
+        raise RuntimeError("git broken")
+    monkeypatch.setattr(benchmark, "read_history", fail)
+    assert "git broken" in _run(project, tmp_path / "r.jsonl", _question(1, project[1][0]))["q1"].get("error", "")
+
+
+def test_a_search_that_finds_nothing_is_not_a_result(project, tmp_path, monkeypatch):
+    # A damaged index is only logged, and every method finds nothing in it
+    monkeypatch.setattr(faiss_store.FaissVectorStore, "search", lambda *_, **__: [])
+    assert "found nothing" in _run(project, tmp_path / "r.jsonl", _question(1, project[1][0]))["q1"].get("error", "")
+
+
 def test_two_runs_at_once_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmark, "run", lambda *_: pytest.fail("ran beside another"))
     with socket.socket() as other:
@@ -317,6 +505,7 @@ def test_results_of_other_code_are_not_mixed(project, tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as stopped:
         _run(project, out, _question(2, project[1][1]))
     assert str(out) in str(stopped.value) and "--out" in str(stopped.value)
+    assert "exam may not be taken again" in str(stopped.value)
 
 
 def test_no_question_text_in_the_results(project, tmp_path):
@@ -337,19 +526,20 @@ def test_without_a_graphics_card_it_stops(monkeypatch, tmp_path):
     assert ran
 
 
-def _rows(only_graph, only_code, both, failed=0):
+def _rows(only_mix, only_graph, both, failed=0):
     right, wrong = [["a.py", "f"]], [["b.py", "g"]]
-    kinds = [(wrong, right)] * only_graph + [(right, wrong)] * only_code + [(right, right)] * both
+    kinds = [(wrong, right)] * only_mix + [(right, wrong)] * only_graph + [(right, right)] * both
     rows = [{"id": f"q{i}", "repo": "project", "commit": "", "wanted": {"files": ["a.py"], "functions": ["a.py:f"]},
-             "found": {"A": wrong, "B_vec": code, "B_hybrid": graph}} for i, (code, graph) in enumerate(kinds)]
+             "found": {**dict.fromkeys(benchmark.METHODS, wrong), "B_hybrid": graph, "mix": mix},
+             "sure": True, "past": True} for i, (graph, mix) in enumerate(kinds)]
     return rows + [{"id": f"broken{i}", "repo": "project", "error": "git"} for i in range(failed)]
 
 
 def test_the_answer_comes_only_from_a_complete_run():
     text = benchmark.report(_rows(6, 0, 10), total=16)
-    assert "clear difference: better with the graph (6 better, 0 worse, p = 0.031)" in text
+    assert "clear difference: better with the new mix (6 better, 0 worse, p = 0.031)" in text
     assert "no clear difference (4 better, 0 worse, p = 0.125)" in benchmark.report(_rows(4, 0, 10), total=14)
-    assert "clear difference: worse with the graph" in benchmark.report(_rows(0, 6, 10), total=16)
+    assert "clear difference: worse with the new mix" in benchmark.report(_rows(0, 6, 10), total=16)
     text = benchmark.report(_rows(6, 0, 10), total=148)
     assert "No answer yet: 16 of 148 questions" in text and "clear difference" not in text
 
@@ -366,18 +556,96 @@ def test_no_answer_when_many_questions_failed():
 
 def test_both_methods_get_the_same_number_of_pieces():
     row = _rows(0, 0, 1)[0]
-    row["found"]["B_vec"] = [["b.py", "g"]] * 8
-    row["found"]["B_hybrid"] = [["b.py", "g"]] * 8 + [["a.py", "f"]]
+    row["found"]["B_hybrid"] = [["b.py", "g"]] * 8
+    row["found"]["mix"] = [["b.py", "g"]] * 8 + [["a.py", "f"]]
     text = benchmark.report([row], total=1)
     assert "(0 better, 0 worse" in text and "1 question" in text and "fewer than 10 pieces" in text
-    row["found"]["B_hybrid"].insert(0, ["a.py", "f"])
+    row["found"]["mix"].insert(0, ["a.py", "f"])
     assert "(1 better, 0 worse" in benchmark.report([row], total=1)
 
 
 def test_only_the_first_ten_pieces_count():
     row = _rows(0, 0, 1)[0]
-    row["found"]["B_hybrid"] = [["b.py", "g"]] * 10 + [["a.py", "f"]]
+    row["found"]["mix"] = [["b.py", "g"]] * 10 + [["a.py", "f"]]
     assert "(0 better, 1 worse" in benchmark.report([row], total=1)
+
+
+def test_the_limits_that_were_set_before_the_exam():
+    assert "no clear difference (16 better, 6 worse, p = 0.052)" in benchmark.report(_rows(16, 6, 0), total=22)
+    assert "No answer yet" in benchmark.report(_rows(6, 0, 12, failed=2), total=20)
+    # "sure" and "not sure" right, out of 20 each: too seldom right, too close together, just enough
+    for right, answer in (((13, 0), "goes"), ((16, 14), "goes"), ((14, 11), "stays")):
+        rows = _rows(0, 0, 40)
+        for i, row in enumerate(rows):
+            row["sure"] = i < 20
+            if i % 20 >= right[i // 20]:
+                row["found"]["mix"] = [["b.py", "g"]]
+        assert f"The label {answer}." in benchmark.report(rows, total=40)
+
+
+def test_past_changes_are_left_out_where_it_says_so(project, tmp_path, monkeypatch):
+    def retrieve(self, question, top_k, use_past=True):
+        return Answer([SimpleNamespace(file_path=f"with past: {use_past}", name="")], None)
+    monkeypatch.setattr(MixRetriever, "retrieve", retrieve)
+    found = _run(project, tmp_path / "r.jsonl", _question(1, project[1][0]))["q1"]["found"]
+    assert found["no_past"] == [["with past: False", ""]] and found["mix"] == [["with past: True", ""]]
+
+
+def test_the_label_is_judged_in_the_exam_only():
+    rows, late = _rows(6, 0, 10), [["b.py", "g"], ["a.py", "f"]]  # found, but not in first place
+    for row in rows[:4]:
+        row["sure"], row["found"]["mix"] = False, late
+    text = benchmark.report(rows, total=16)
+    assert '"sure" was right 12 of 12 times (100%), "not sure" 0 of 4 (0%). The label stays.' in text
+    for row in rows[4:9]:
+        row["found"]["mix"] = late
+    text = benchmark.report(rows, total=16)
+    assert '"sure" was right 7 of 12 times (58%)' in text and "The label goes." in text
+    text = benchmark.report(rows, total=16, practice=True)
+    assert text.startswith("Practice") and "7 of 12" in text and "The label" not in text
+
+
+def test_a_label_that_is_always_the_same_goes():
+    assert "The label goes." in benchmark.report(_rows(6, 0, 10), total=16)
+
+
+def test_projects_without_past_changes_are_named():
+    rows = _rows(6, 0, 10)
+    rows[0]["past"] = False
+    assert "Searched without past changes: project (1)" in benchmark.report(rows, total=16)
+
+
+@pytest.fixture
+def chosen(monkeypatch, tmp_path):
+    """The projects a command would search, without searching them."""
+    monkeypatch.setattr(benchmark, "LOCK_PORT", 0)
+    monkeypatch.setattr(benchmark, "_repo_folder", lambda repo: tmp_path)
+    monkeypatch.setattr(benchmark, "load_questions", lambda: [
+        Question(repo, repo, "", 0, "", []) for repo in ["click", "python/mypy", *HELD_BACK]])
+    ran = []
+    monkeypatch.setattr(benchmark, "run", lambda questions, *_: ran.append({q.repo for q in questions}))
+
+    def command(*options):
+        benchmark.main(["--cpu", "--out", str(tmp_path / "r.jsonl"), *options])
+        return ran[-1]
+    return command
+
+
+def test_held_back_projects_are_only_searched_in_the_exam(chosen):
+    assert chosen() == {"click", "python/mypy"} and chosen("--repos", "mypy") == {"python/mypy"}
+    assert chosen("--exam") == set(HELD_BACK)
+    for options in (["--repos", "keras"], ["--repos", "click,keras"], ["--exam", "--repos", "keras"]):
+        with pytest.raises(SystemExit, match="held back"):
+            chosen(*options)
+
+
+def test_practice_results_never_count_in_the_exam(chosen, tmp_path, capsys):
+    rows = _rows(6, 0, 10)
+    (tmp_path / "r.jsonl").write_text("\n".join(["{}", *map(json.dumps, rows)]), encoding="utf-8")
+    chosen("--exam")
+    assert "No answer yet: 0 of 64" in capsys.readouterr().out
+    chosen()
+    assert "16 of 84" in capsys.readouterr().out
 
 
 # ── Downloading Loc-Bench ──
@@ -516,6 +784,37 @@ def _all_bytes(repo, index_dir):
             {p.name: p.read_bytes() for p in index_dir.iterdir()}, sorted(p.name for p in index_dir.parent.iterdir()))
 
 
+def _note(path):
+    return " ".join(run_ingestion.run_ingestion(str(path)).past_note.split())
+
+
+def test_loading_uses_past_changes_and_touches_nothing(package):
+    path, index_dir = _loaded(package, 25)
+    before = _state(package)
+    assert _note(path) == "" and _state(package) == before
+    with ClueStore(index_dir) as clues:
+        assert clues.has_past and set(clues.past("comma")) == {"pkg/structures.py"}
+
+
+def test_loading_says_why_past_changes_are_missing(package, tmp_path, monkeypatch, capsys):
+    assert "only 1 past change is known, and more than 20 are needed" in _note(package)
+    git(tmp_path, "clone", "-q", "--depth", "1", package.as_uri(), "shallow")
+    capsys.readouterr()
+    command = f'git -C "{(tmp_path / "shallow").resolve()}" fetch --unshallow'
+    assert command in _note(tmp_path / "shallow")
+    assert command in capsys.readouterr().out  # in one line, so that it can be copied
+    # On its own, and inside a git repo that does not know it
+    for folder, reason in ((tmp_path / "plain", "no git history"), (package / "new", "only 0 past changes are known")):
+        folder.mkdir()
+        (folder / "app.py").write_text(LINKED.format("go"))
+        assert reason in _note(folder)
+
+    def missing(*_, **__):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr("graphcoderag.ingestion.history.git", missing)
+    assert "git was not found" in _note(package)
+
+
 def test_the_selftest_reports_and_changes_nothing(package, capsys):
     _, index_dir = _loaded(package, 12)
     (package / "pkg" / "runner.py").write_text("mine = 1\n")
@@ -534,8 +833,8 @@ def test_what_the_selftest_counts(package, monkeypatch, capsys):
     def found(self, title, **_):
         number = int(re.search(r"\d+", title)[0])
         files = ["pkg\\structures.py"] * (number < 4) + ["pkg\\one.py"] + ["pkg\\structures.py"] * (number < 9)
-        return [SimpleNamespace(file_path=f) for f in files]
-    monkeypatch.setattr(HybridRetriever, "retrieve", found)
+        return Answer([SimpleNamespace(file_path=f) for f in files], None)
+    monkeypatch.setattr(MixRetriever, "retrieve", found)
     assert run_selftest.main([]) == 0
     counts = re.findall(r"(?:top 10|place) +(\d+) of 12", capsys.readouterr().out)
     assert counts == ["9", "9", "4"]
@@ -549,11 +848,31 @@ def test_stopping_halfway_changes_nothing(package, monkeypatch):
         asked.append(title)
         if len(asked) == 3:
             raise KeyboardInterrupt
-        return []
-    monkeypatch.setattr(HybridRetriever, "retrieve", stop)
+        return Answer([], None)
+    monkeypatch.setattr(MixRetriever, "retrieve", stop)
     with pytest.raises(KeyboardInterrupt):
         run_selftest.main([])
     assert _all_bytes(package, index_dir) == before
+
+
+def test_the_selftest_never_gives_away_the_change(package, monkeypatch, capsys):
+    _loaded(package, 25)
+    given, asked, load, retrieve = [], [], swebench_runner_v2.ensure_ast_ingested, MixRetriever.retrieve
+
+    def watched(key, path, commits):
+        given.append([message for message, _ in commits])
+        return load(key, path, commits)
+
+    def ask(self, title, **kwargs):
+        asked.append((title, self.clues.has_past))
+        return retrieve(self, title, **kwargs)
+    monkeypatch.setattr(swebench_runner_v2, "ensure_ast_ingested", watched)
+    monkeypatch.setattr(MixRetriever, "retrieve", ask)
+    assert run_selftest.main([]) == 0
+    assert len(given) == len(asked) == 25 and any(has_past for _, has_past in asked)
+    for before, (title, _) in zip(given, asked):
+        number = int(re.search(r"\d+", title)[0])  # only the changes before it, newest first
+        assert before == [f"Handle comma number {n} in names" for n in reversed(range(number))] + ["start"]
 
 
 def test_a_change_that_cannot_be_searched_is_counted(package, monkeypatch, capsys):
