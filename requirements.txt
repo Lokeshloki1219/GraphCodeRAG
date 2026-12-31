@@ -25,6 +25,9 @@ requests>=2.31.0        # Ollama
 fastapi>=0.110.0
 uvicorn>=0.27.0
 
+# === MCP Server ===
+mcp>=2.3,<3
+
 # === Evaluation ===
 openai>=1.0.0           # LLM judge
 google-generativeai>=0.8.0  # LLM judge

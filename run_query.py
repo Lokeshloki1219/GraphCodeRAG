@@ -216,36 +216,44 @@ USE_TITLES = {"CALLS": "called by", "INSTANTIATES": "created by", "DECORATES": "
 
 def show_callers(target: str, repo: str = "") -> int:
     """Print what uses a function or class, and how. Returns the exit code."""
-    def answer(graph, definition):
-        found = graph.callers([d["chunk_id"] for d in definition])
-        width = max((len(c["name"]) for c in found), default=0)
-        if not found:
-            print("  No callers found.")
-        listed = set()  # each place once, under its closest use
-        for kind, title in USE_TITLES.items():
-            places = [c for c in found if c["kind"] == kind and c["chunk_id"] not in listed]
-            listed.update(c["chunk_id"] for c in places)
-            if places:
-                print(f"  {title}")
-            for c in places:
-                print(f"    {c['name']:<{width}}   {_place(c)}:{c['line']}")
+    def lines(graph, definition):
+        yield from callers_lines(graph, definition)
         if definition[-1]["chunk_type"] == "class":
-            print("  Callers of its methods are not included. Use --impact.")
-    return _ask_graph(target, repo, answer)
+            yield "  Callers of its methods are not included. Use --impact."
+    return _ask_graph(target, repo, lines)
 
 
 def show_impact(target: str, repo: str = "") -> int:
     """Print how much of the repo a change to a function or class can reach. Returns the exit code."""
-    def answer(graph, definition):
-        files = defaultdict(list)  # steps away -> file of each place
-        for place in graph.impact([d["chunk_id"] for d in definition]):
-            files[place["distance"]].append(place["file_path"])
-        for steps, found in files.items():
-            places = _count(len(found), "place")
-            print(f"  {_count(steps, 'step'):<8}{places:>12} in {_count(len(set(found)), 'file')}")
-        if not files:
-            print("  Nothing found that depends on it.")
-    return _ask_graph(target, repo, answer)
+    return _ask_graph(target, repo, impact_lines)
+
+
+def callers_lines(graph, definition):
+    """What uses a function or class, and how."""
+    found = graph.callers([d["chunk_id"] for d in definition])
+    width = max((len(c["name"]) for c in found), default=0)
+    if not found:
+        yield "  No callers found."
+    listed = set()  # each place once, under its closest use
+    for kind, title in USE_TITLES.items():
+        places = [c for c in found if c["kind"] == kind and c["chunk_id"] not in listed]
+        listed.update(c["chunk_id"] for c in places)
+        if places:
+            yield f"  {title}"
+        for c in places:
+            yield f"    {c['name']:<{width}}   {_place(c)}:{c['line']}"
+
+
+def impact_lines(graph, definition):
+    """How many places a change to a function or class can reach, by steps away."""
+    files = defaultdict(list)  # steps away -> file of each place
+    for place in graph.impact([d["chunk_id"] for d in definition]):
+        files[place["distance"]].append(place["file_path"])
+    for steps, found in files.items():
+        places = _count(len(found), "place")
+        yield f"  {_count(steps, 'step'):<8}{places:>12} in {_count(len(set(found)), 'file')}"
+    if not files:
+        yield "  Nothing found that depends on it."
 
 
 def _place(node: dict) -> str:
@@ -256,36 +264,38 @@ def _count(number: int, word: str) -> str:
     return f"{number:,} {word}{'' if number == 1 else 's'}"
 
 
-def _ask_graph(target: str, repo: str, answer) -> int:
-    """Find the one definition that `target` names and let `answer` print about it."""
+def _ask_graph(target: str, repo: str, lines) -> int:
+    """Print an answer of the code graph, or what went wrong. Returns the exit code."""
     from graphcoderag.storage import faiss_store
-    from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
-
-    file, _, name = target.rpartition(":")
+    from graphcoderag.storage.graph_store import GraphNotLoaded
     try:
-        folder = Path(faiss_store.FAISS_INDEX_DIR) / faiss_store.pick_cli_repo(repo)
-        with GraphStore(folder) as graph:
-            definitions = defaultdict(list)  # overloads share a file and a name
-            for node in graph.find(name, file):
-                definitions[_place(node), node["name"]].append(node)
-            if not definitions:
-                print(f'No function or class named "{target}" in this repository.')
-                return 1
-            if len(definitions) > 1:
-                print(f'Several definitions match "{target}". Choose one:')
-                for path, full_name in definitions:
-                    print(f"  {path}:{full_name}")
-                return 1
-            (definition,) = definitions.values()
-            last = definition[-1]
-            print(f"{last['name']}   {_place(last)}:{last['start_line']}")
-            answer(graph, definition)
-            unresolved = graph.get_graph_stats()["counts"].get("unresolved", 0)
+        print(graph_answer(Path(faiss_store.FAISS_INDEX_DIR) / faiss_store.pick_cli_repo(repo), target, lines))
     except (ValueError, GraphNotLoaded) as e:
         print(e)
         return 1
-    print(f"\n{unresolved:,} calls in this repository could not be resolved, so this list may be incomplete.")
     return 0
+
+
+def graph_answer(folder, target: str, lines) -> str:
+    """The one definition that `target` names, and what `lines` says about it. ValueError tells the user what to do."""
+    from graphcoderag.storage.graph_store import GraphStore
+
+    file, _, name = target.rpartition(":")
+    with GraphStore(folder) as graph:
+        definitions = defaultdict(list)  # overloads share a file and a name
+        for node in graph.find(name, file):
+            definitions[_place(node), node["name"]].append(node)
+        if not definitions:
+            raise ValueError(f'No function or class named "{target}" in this repository.')
+        if len(definitions) > 1:
+            raise ValueError("\n".join([f'Several definitions match "{target}". Choose one:',
+                                        *(f"  {path}:{full_name}" for path, full_name in definitions)]))
+        (definition,) = definitions.values()
+        last = definition[-1]
+        unresolved = graph.get_graph_stats()["counts"].get("unresolved", 0)
+        return "\n".join([
+            f"{last['name']}   {_place(last)}:{last['start_line']}", *lines(graph, definition),
+            f"\n{unresolved:,} calls in this repository could not be resolved, so this list may be incomplete."])
 
 
 if __name__ == "__main__":

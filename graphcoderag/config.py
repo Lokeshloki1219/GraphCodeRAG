@@ -55,7 +55,8 @@ GRAPH_EDGE_FILTER = ["CALLS", "INSTANTIATES", "DECORATES", "IMPORTS", "INHERITS"
 EXCLUDED_DIRS = {
     "__pycache__", ".git", ".tox", "node_modules", "venv",
     ".venv", "env", ".env", "dist", "build",
-    ".mypy_cache", ".pytest_cache"
+    ".mypy_cache", ".pytest_cache",
+    ".claude",  # Claude Code keeps whole copies of a repo in it
 }
 EXCLUDED_FILES = {"setup.py", "conftest.py"}
 INCLUDE_TEST_FILES = False     # Whether to include test_*.py files
