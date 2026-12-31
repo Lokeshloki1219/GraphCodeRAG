@@ -150,3 +150,9 @@ def test_what_a_change_to_a_file_can_reach(sandbox, tmp_path):
     with pytest.raises(api.HTTPException) as error:
         api.get_impact("a.py")
     assert error.value.status_code == 409
+
+
+def test_the_page_shows_the_setup_command_of_the_readme():
+    readme = (api.PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    command = next(line for line in readme.splitlines() if line.startswith("claude mcp add"))
+    assert command in (api.STATIC_DIR / "index.html").read_text(encoding="utf-8")

@@ -14,6 +14,7 @@ const Loader = {
     });
     $('hello-branch').addEventListener('click', () => { $('input-repo').value = $('hello-repo').value; this.open(); });
     $('hello-results').addEventListener('click', () => Stage.show('results'));
+    $('hello-mcp').addEventListener('click', () => $('mcp-dialog').showModal());
     $('load-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const repo = $('input-repo').value.trim();

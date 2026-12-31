@@ -85,6 +85,10 @@ kbd { font: 500 12px/20px var(--font); padding: 0 6px; margin-left: auto; border
 .dialog header h2 { font-size: 21px; line-height: 28px; letter-spacing: -.016em; }
 .dialog-intro { padding: 0 24px 16px; color: var(--ink-2); max-width: 64ch; }
 .dialog-body { padding: 4px 24px 24px; }
+.mcp { display: grid; gap: 16px; overflow-y: auto; }
+.mcp p { max-width: 64ch; }
+.mcp code { font: 500 .9em var(--mono); }
+.mcp pre { min-width: 0; padding: 12px 16px; border-radius: var(--r-m); background: var(--wash); font: 400 13px/20px var(--mono); font-variant-ligatures: none; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 0 24px 24px; }
 .field-label { display: block; font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 .hint { font-size: 13px; line-height: 20px; color: var(--ink-3); margin-top: 8px; }
