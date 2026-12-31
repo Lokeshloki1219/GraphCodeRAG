@@ -22,12 +22,7 @@ REPOS_DIR = DATA_DIR / "repos"
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 
-# === Neo4j Configuration ===
-NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
-NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
-
-# === FAISS Configuration ===
+# === Index and Graph Files (one folder per repository) ===
 FAISS_INDEX_DIR = str(DATA_DIR / "faiss_index")
 
 # === Embedding Configuration ===
@@ -53,7 +48,8 @@ GRAPH_SEED_COUNT = 5          # Top-N vector results used as graph seeds
 # === Graph Traversal Edge Filter ===
 # Only follow these edge types during graph expansion
 # Excluding CONTAINS reduces same-class noise and surfaces cross-file dependencies
-GRAPH_EDGE_FILTER = ["CALLS", "IMPORTS", "INHERITS"]
+# REFERENCES answer "who uses this?", but were not tried in search
+GRAPH_EDGE_FILTER = ["CALLS", "INSTANTIATES", "DECORATES", "IMPORTS", "INHERITS"]
 
 # === File Scanner Configuration ===
 EXCLUDED_DIRS = {

@@ -9,8 +9,7 @@ Data is persisted to:
         metadata.json     - repo, branch, timestamps, stats
         chat_history.json - full conversation with sources + traces
 
-Each workspace has its own FAISS index (ws_{workspace_id}). Neo4j holds one
-project's graph at a time: the one ingested last.
+Each workspace has its own folder (ws_{workspace_id}) with its FAISS index and code graph.
 """
 import json
 import hashlib

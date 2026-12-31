@@ -1,11 +1,11 @@
 """
-Hybrid Retrieval Test -- Tests the full pipeline WITH Neo4j graph expansion.
+Hybrid Retrieval Test -- Tests the full pipeline with graph expansion.
 
 This verifies that the metadata-aware scoring boosts (1.15x class-match,
 1.10x file-match) in hybrid_retriever._merge_and_score() actually work
-when graph chunks are returned from Neo4j.
+when graph chunks are returned.
 
-Run with Neo4j running:
+Needs the evaluation's Click index (swebench_click_faiss):
     python tests/test_hybrid_metadata.py
 """
 import sys
@@ -19,15 +19,15 @@ if str(PROJECT_ROOT) not in sys.path:
 
 def main():
     print("\n" + "=" * 70)
-    print("  Hybrid Retrieval Test (with Neo4j graph expansion)")
+    print("  Hybrid Retrieval Test (with graph expansion)")
     print("=" * 70)
 
     from graphcoderag.storage.faiss_store import FaissVectorStore
     from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 
-    store = FaissVectorStore(collection_name="code_chunks")
+    store = FaissVectorStore(collection_name="swebench_click_faiss")
     if store.count() == 0:
-        print("  [FAIL] code_chunks FAISS index is empty")
+        print("  [FAIL] swebench_click_faiss FAISS index is empty")
         return
 
     print(f"  FAISS index: {store.count()} vectors")
@@ -36,13 +36,13 @@ def main():
     try:
         retriever = HybridRetriever(vector_store=store)
         has_graph = retriever.graph_retriever is not None
-        print(f"  Neo4j graph: {'CONNECTED' if has_graph else 'UNAVAILABLE'}")
+        print(f"  Graph: {'LOADED' if has_graph else 'UNAVAILABLE'}")
     except Exception as e:
         print(f"  [FAIL] Could not create HybridRetriever: {e}")
         return
 
     if not has_graph:
-        print("  [SKIP] Neo4j not available -- hybrid tests require graph store")
+        print("  [SKIP] No graph -- hybrid tests require one")
         return
 
     # Test queries that should benefit from metadata-aware scoring

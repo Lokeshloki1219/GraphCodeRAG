@@ -12,7 +12,6 @@ const AppState = {
   contextFiles: [],
   workspaces: [],
   stats: { chunks: 0, functions: 0, edges: 0, classes: 0 },
-  neo4jConnected: false,
 };
 
 /* ─── Event Bus ─── */

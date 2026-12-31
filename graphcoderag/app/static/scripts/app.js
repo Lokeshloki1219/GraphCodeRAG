@@ -21,6 +21,16 @@
 
   let switchCounter = 0;
 
+  /** Status of the active repo; `stats` is the /stats answer, empty when the server is down */
+  function showStatus(stats) {
+    document.getElementById('status-pill').classList.toggle('offline', !(stats && stats.graph));
+    document.getElementById('status-text').textContent =
+      !stats ? 'Offline'
+      : stats.graph ? 'Connected'
+      : stats.workspace ? 'No graph: load this repo again'
+      : 'No repo loaded';
+  }
+
   Events.on('workspace:switch', async (wsId) => {
     switchCounter++;
     const currentSwitch = switchCounter;
@@ -48,14 +58,16 @@
     await API.put(`/workspaces/${wsId}/activate`);
 
     // Reload panels from API
-    const [filesData, graphData, chatData] = await Promise.all([
+    const [filesData, graphData, chatData, statsData] = await Promise.all([
       API.get('/files'),
       API.get('/graph'),
       API.get('/chat/history'),
+      API.get('/stats'),
     ]);
     
     if (currentSwitch !== switchCounter) return;
 
+    showStatus(statsData);
     Events.emit('files:loaded', (filesData && filesData.files) || []);
     Events.emit('graph:loaded', (graphData && graphData.nodes) ? graphData : { nodes: [], edges: [] });
     
@@ -82,6 +94,7 @@
         Events.emit('graph:loaded', { nodes: [], edges: [] });
         document.getElementById('code-body').innerHTML = '<div class="code-empty">Select a node or file to view code</div>';
         document.getElementById('chat-msgs').innerHTML = '';
+        showStatus(await API.get('/stats'));
       }
     }
   });
@@ -128,28 +141,10 @@
   async function loadInitialData() {
     await loadWorkspaces();
 
-    // Backend status check
-    const statsData = await API.get('/stats');
-    if (statsData) {
-      AppState.neo4jConnected = statsData.neo4j;
-      const pill = document.getElementById('status-pill');
-      const text = document.getElementById('status-text');
-      if (statsData.neo4j) {
-        pill.classList.remove('offline');
-        text.textContent = 'Connected';
-      } else {
-        pill.classList.add('offline');
-        text.textContent = 'Neo4j Offline';
-      }
-      if (statsData.stats) Events.emit('stats:loaded', statsData.stats);
-    } else {
-      document.getElementById('status-text').textContent = 'Offline';
-      document.getElementById('status-pill').classList.add('offline');
-    }
-
     if (AppState.activeWorkspaceId) {
       Events.emit('workspace:switch', AppState.activeWorkspaceId);
     } else {
+      showStatus(await API.get('/stats'));
       Events.emit('chat:init');
     }
   }

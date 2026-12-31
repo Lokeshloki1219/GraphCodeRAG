@@ -1,6 +1,6 @@
 """
 Ingestion Pipeline Entry Point -- Scans a repo, parses files, creates chunks,
-extracts dependencies, stores in vector DB and graph DB.
+links them, stores a vector index and a code graph.
 
 Usage:
     python run_ingestion.py --repo-path data/repos/my_repo
@@ -13,14 +13,14 @@ import subprocess
 from pathlib import Path
 from typing import List
 from rich.console import Console
-from rich.progress import track
 from rich.table import Table
 
 from graphcoderag.config import REPOS_DIR
-from graphcoderag.ingestion.file_scanner import clone_dir, scan_repository
-from graphcoderag.ingestion.ast_parser import PythonASTParser
-from graphcoderag.ingestion.code_chunker import CodeChunker, CodeChunk
-from graphcoderag.ingestion.dependency_extractor import DependencyExtractor, DependencyEdge
+from graphcoderag.ingestion.code_chunker import CodeChunk
+from graphcoderag.ingestion.file_scanner import clone_dir
+from graphcoderag.ingestion.pipeline import parse_repository
+from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
+from graphcoderag.storage.graph_store import GraphStore
 
 console = Console()
 
@@ -42,94 +42,49 @@ def run_ingestion(
     skip_graph: bool = False,
     skip_vector: bool = False,
 ) -> List[CodeChunk]:
-    """Run the full ingestion pipeline on a repository."""
+    """Parse a repository and store its index and graph in a folder of its own."""
     console.print(f"\n[bold green]{'=' * 55}[/bold green]")
     console.print(f"[bold green]  GraphCodeRAG Ingestion Pipeline[/bold green]")
     console.print(f"[bold green]{'=' * 55}[/bold green]\n")
     console.print(f"[dim]Repository: {repo_path}[/dim]\n")
 
-    # Step 1: Scan for Python files
-    console.print("[bold]Step 1/4:[/bold] Scanning for Python files...")
-    files = scan_repository(repo_path)
-    console.print(f"  Found [cyan]{len(files)}[/cyan] Python files\n")
-
-    if not files:
-        console.print("[red]No Python files found! Check the repo path.[/red]")
+    console.print("[bold]Step 1/3:[/bold] Parsing Python files with Tree-sitter...")
+    repo = parse_repository(repo_path)
+    all_chunks = repo.chunks
+    for path, error in repo.failed:
+        console.print(f"  [red]Error parsing {path}: {error}[/red]")
+    if not all_chunks:
+        console.print("[red]No Python code found! Check the repo path.[/red]")
         return []
+    console.print(f"  [cyan]{len(repo.files)}[/cyan] files, [cyan]{len(all_chunks)}[/cyan] chunks, "
+                  f"[cyan]{len(repo.links)}[/cyan] links ({len(repo.failed)} parse errors)\n")
 
-    # Step 2: Parse each file, create chunks, extract dependencies
-    console.print("[bold]Step 2/4:[/bold] Parsing files with Tree-sitter & chunking...")
-    parser = PythonASTParser()
-    chunker = CodeChunker()
-    dep_extractor = DependencyExtractor()
-    all_chunks: List[CodeChunk] = []
-    all_edges: List[DependencyEdge] = []
-    parse_errors = 0
+    collection = cli_collection(repo_path)
+    vector_store = FaissVectorStore(collection)
+    (vector_store.index_dir / "source.txt").write_text(str(Path(repo_path).resolve()), encoding="utf-8")
+    with GraphStore(vector_store.index_dir, create=True) as graph:
+        graph.clear()  # first, so that a failed load never leaves an older graph behind
 
-    for file_info in track(files, description="  Parsing..."):
-        try:
-            tree, source_code = parser.parse_file(file_info.abs_path)
+        console.print("[bold]Step 2/3:[/bold] Storing in vector store...")
+        if skip_vector:
+            console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
+        else:
+            try:
+                vector_store.clear()
+                console.print(f"  Embedding and storing {len(all_chunks)} chunks...")
+                vector_store.add_chunks(all_chunks)
+            except Exception as e:
+                console.print(f"  [red]Vector store error: {e}[/red]")
+                sys.exit(1)
+            console.print(f"  [green]Done![/green] Stored {vector_store.count()} embeddings\n")
 
-            # Extract AST nodes and create chunks
-            ast_nodes = parser.extract_functions_and_classes(tree, source_code)
-            chunks = chunker.chunk_file(file_info.rel_path, ast_nodes, source_code)
-            all_chunks.extend(chunks)
-
-            # Extract dependency edges
-            edges = dep_extractor.extract_from_file(tree, source_code, file_info.rel_path)
-            all_edges.extend(edges)
-        except Exception as e:
-            parse_errors += 1
-            console.print(f"  [red]Error parsing {file_info.rel_path}: {e}[/red]")
-
-    console.print(f"  Created [cyan]{len(all_chunks)}[/cyan] chunks ({parse_errors} parse errors)")
-
-    # Edge breakdown
-    edge_counts = {}
-    for e in all_edges:
-        edge_counts[e.edge_type] = edge_counts.get(e.edge_type, 0) + 1
-    edge_str = ", ".join(f"{k}: {v}" for k, v in sorted(edge_counts.items()))
-    console.print(f"  Extracted [cyan]{len(all_edges)}[/cyan] edges ({edge_str})\n")
-
-    # Step 3: Store in Neo4j graph
-    console.print("[bold]Step 3/4:[/bold] Storing in Neo4j knowledge graph...")
-    if skip_graph:
-        console.print("  [yellow]Skipped (--skip-graph flag)[/yellow]\n")
-    else:
-        # Fix #10: try/finally ensures driver.close() is always called
-        graph_store = None
-        try:
-            from graphcoderag.storage.graph_store import GraphStore
-            graph_store = GraphStore()
-            graph_store.clear()
-            console.print("  Storing nodes...")
-            graph_store.store_chunks(all_chunks)
-            console.print("  Storing edges...")
-            graph_store.store_edges(all_edges)
-            stats = graph_store.get_graph_stats()
-            console.print(f"  [green]Done![/green] Nodes: {stats.get('total_nodes', 0)}, "
-                          f"Edges: {stats.get('total_edges', 0)}\n")
-        except Exception as e:
-            console.print(f"  [red]Neo4j error: {e}[/red]")
-            console.print("  [yellow]Skipping graph storage. Is Neo4j running?[/yellow]\n")
-        finally:
-            if graph_store:
-                graph_store.close()
-
-    # Step 4: Store in Vector store
-    console.print("[bold]Step 4/4:[/bold] Storing in vector store...")
-    if skip_vector:
-        console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
-    else:
-        try:
-            from graphcoderag.storage.faiss_store import FaissVectorStore
-            vector_store = FaissVectorStore()
-            vector_store.clear()
-            console.print(f"  Embedding and storing {len(all_chunks)} chunks...")
-            vector_store.add_chunks(all_chunks)
-            console.print(f"  [green]Done![/green] Stored {vector_store.count()} embeddings in vector store\n")
-        except Exception as e:
-            console.print(f"  [red]Vector store error: {e}[/red]")
+        console.print("[bold]Step 3/3:[/bold] Storing the code graph...")
+        if skip_graph:
+            console.print("  [yellow]Skipped (--skip-graph flag)[/yellow]\n")
+        else:
+            graph.replace(all_chunks, repo.links, repo.counts)
+            console.print("  [green]Done![/green]\n")
+        stats = graph.get_graph_stats()
 
     # === Summary ===
     func_chunks = [c for c in all_chunks if c.chunk_type == "function"]
@@ -149,13 +104,16 @@ def run_ingestion(
     summary_table.add_row("[bold]Total[/bold]", f"[bold]{len(all_chunks)}[/bold]")
     console.print(summary_table)
 
-    edge_table = Table(title="Dependency Edges")
-    edge_table.add_column("Type", style="cyan")
-    edge_table.add_column("Count", style="green", justify="right")
-    for etype in ["IMPORTS", "CALLS", "CONTAINS", "INHERITS"]:
-        edge_table.add_row(etype, str(edge_counts.get(etype, 0)))
-    edge_table.add_row("[bold]Total[/bold]", f"[bold]{len(all_edges)}[/bold]")
-    console.print(edge_table)
+    if not skip_graph:
+        counts = stats["counts"]
+        console.print(f"\nLinks  {stats['edges_CALLS']:>7,} calls   {stats['edges_IMPORTS']:,} imports   "
+                      f"{stats['edges_INHERITS']:,} inheritance   {stats['edges_CONTAINS']:,} contains")
+        console.print(f"       {stats['edges_INSTANTIATES']:>7,} instantiates   {stats['edges_DECORATES']:,} decorates   "
+                      f"{stats['edges_REFERENCES']:,} references")
+        console.print(f"Calls  {counts['linked']:>7,} linked   {counts['outside']:,} outside the repo   "
+                      f"{counts['unresolved']:,} not resolved")
+
+    print(f"\nAsk about it with: python run_query.py --repo {collection} --query \"...\"")
 
     # Show sample chunks
     if all_chunks:
@@ -176,7 +134,7 @@ if __name__ == "__main__":
     arg_parser = argparse.ArgumentParser(description="GraphCodeRAG Ingestion Pipeline")
     arg_parser.add_argument("--repo-path", type=str, help="Local path to the repository")
     arg_parser.add_argument("--repo-url", type=str, help="GitHub URL to clone and ingest")
-    arg_parser.add_argument("--skip-graph", action="store_true", help="Skip Neo4j storage")
+    arg_parser.add_argument("--skip-graph", action="store_true", help="Do not store the code graph")
     arg_parser.add_argument("--skip-vector", action="store_true", help="Skip FAISS storage")
     args = arg_parser.parse_args()
 

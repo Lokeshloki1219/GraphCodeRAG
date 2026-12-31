@@ -29,8 +29,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from graphcoderag.app.workspace_manager import WorkspaceManager, _make_id
-from graphcoderag.config import DATA_DIR, NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD, PROJECT_ROOT
-from graphcoderag.ingestion.file_scanner import clone_dir, scan_repository
+from graphcoderag.config import DATA_DIR, PROJECT_ROOT
+from graphcoderag.ingestion.file_scanner import clone_dir
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,12 @@ def _store(workspace):
     """The FAISS index of one workspace."""
     from graphcoderag.storage.faiss_store import FaissVectorStore
     return FaissVectorStore(collection_name=f"ws_{workspace.workspace_id}")
+
+
+def _open_graph(workspace):
+    """The code graph of one workspace. Raises GraphNotLoaded when it has none."""
+    from graphcoderag.storage.graph_store import GraphStore
+    return GraphStore(_store(workspace).index_dir)
 
 
 # ── Pydantic Models ──
@@ -151,10 +157,9 @@ def create_workspace(req: IngestRequest):
 def get_stats():
     wm = _get_wm()
     active = wm.get_active()
-    neo4j_ok = _check_neo4j()
     return {
         "stats": active.stats if active else {},
-        "neo4j": neo4j_ok,
+        "graph": bool(active) and _has_graph(active),
         "workspace": {
             "id": active.workspace_id,
             "repo": active.repo,
@@ -425,54 +430,33 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
             return "Folder not found on this computer"
         branch = branch or "main"
 
-        # Run pipeline
-        from graphcoderag.ingestion.ast_parser import PythonASTParser
-        from graphcoderag.ingestion.code_chunker import CodeChunker
-        from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
+        from graphcoderag.ingestion.pipeline import parse_repository
         from graphcoderag.storage.faiss_store import FaissVectorStore
         from graphcoderag.storage.graph_store import GraphStore
 
-        files = scan_repository(str(_repo_path(repo_input, branch)))
-        parser = PythonASTParser()
-        chunker = CodeChunker()
-        dep_ext = DependencyExtractor()
-
-        all_chunks, all_edges = [], []
-        for f in files:
-            try:
-                tree, src = parser.parse_file(f.abs_path)
-                nodes = parser.extract_functions_and_classes(tree, src)
-                all_chunks.extend(chunker.chunk_file(f.rel_path, nodes, src))
-                all_edges.extend(dep_ext.extract_from_file(tree, src, f.rel_path))
-            except Exception as e:
-                logger.warning(f"Skipped {f.rel_path}: {e}")
-
-        if not all_chunks:
+        repo = parse_repository(str(_repo_path(repo_input, branch)))
+        for path, error in repo.failed:
+            logger.warning(f"Skipped {path}: {error}")
+        if not repo.chunks:
             return "No Python code found in this repository"
 
-        # Neo4j holds one project at a time. Connect first and replace its graph
-        # last, so a failure before that leaves the loaded graph as it was.
-        gs = GraphStore()
-        try:
-            vs = FaissVectorStore(collection_name=f"ws_{_make_id(repo_input, branch)}")
+        vs = FaissVectorStore(collection_name=f"ws_{_make_id(repo_input, branch)}")
+        with GraphStore(vs.index_dir, create=True) as graph:
+            graph.clear()  # first, so that a failed load never leaves an older graph behind
             vs.clear()
-            vs.add_chunks(all_chunks)
-            gs.clear()
-            gs.store_chunks(all_chunks)
-            gs.store_edges(all_edges)
-        finally:
-            gs.close()
+            vs.add_chunks(repo.chunks)
+            graph.replace(repo.chunks, repo.links, repo.counts)
 
-        edge_types = Counter(e.edge_type for e in all_edges)
-        chunk_types = Counter(c.chunk_type for c in all_chunks)
+        link_kinds = Counter(kind for _, _, kind, _ in repo.links)
+        chunk_types = Counter(c.chunk_type for c in repo.chunks)
         wm.update_stats(wm.create_workspace(repo_input, branch), {
-            "files": len(files),
-            "chunks": len(all_chunks),
-            "edges": len(all_edges),
+            "files": len(repo.files),
+            "chunks": len(repo.chunks),
+            "edges": len(repo.links),
             "functions": chunk_types.get("function", 0),
             "classes": chunk_types.get("class", 0),
-            "imports": edge_types.get("IMPORTS", 0),
-            "calls": edge_types.get("CALLS", 0),
+            "imports": link_kinds.get("IMPORTS", 0),
+            "calls": link_kinds.get("CALLS", 0),
         })
         return None
 
@@ -481,7 +465,7 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
         return "Git could not download the repository. Check the address and the branch."
     except Exception:
         logger.exception("Ingestion failed")
-        return "Unexpected error. The server log has the details (is Neo4j running?)."
+        return "Unexpected error. The server log has the details."
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -489,44 +473,28 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
 # ═══════════════════════════════════════════════════════════════
 
 def _load_graph_data(workspace):
-    """Up to 80 edges of the workspace's graph; empty when Neo4j holds another project."""
+    """Up to 80 links of the workspace's graph."""
     try:
-        from graphcoderag.storage.graph_store import GraphStore
-        ids = list(_store(workspace).metadata)
-        gs = GraphStore()
-        try:
-            with gs.driver.session() as session:
-                rows = [dict(r) for r in session.run(
-                    "MATCH (a)-[r]->(b) WHERE a.chunk_id IN $ids AND b.chunk_id IN $ids "
-                    "RETURN a, labels(a)[0] AS a_label, b, labels(b)[0] AS b_label, type(r) AS rel "
-                    "LIMIT 80", ids=ids)]
-                if not rows:
-                    # No edges at all: show standalone nodes
-                    rows = [dict(r) for r in session.run(
-                        "MATCH (a) WHERE a.chunk_id IN $ids "
-                        "RETURN a, labels(a)[0] AS a_label LIMIT 40", ids=ids)]
-        finally:
-            gs.close()
-
+        with _open_graph(workspace) as graph:
+            links = graph.sample(80)
         nodes, edges = {}, []
-        for row in rows:
-            for side in ("a", "b"):
-                n = row.get(side)
-                if n is None or n["name"] in nodes:
+        for link in links:
+            for n in (link["a"], link["b"]):
+                if n["name"] in nodes:
                     continue
-                file = (n["file_path"] or "").replace("\\", "/").split("/")[-1]
+                label = n["chunk_type"].title()
+                file = n["file_path"].replace("\\", "/").split("/")[-1]
                 display = n["name"].split(".")[-1]
                 # Add context to short names
                 if len(display) <= 3 and file:
                     display = f"{file.replace('.py', '')}.{display}"
-                elif row[f"{side}_label"] == "Function":
+                elif label == "Function":
                     display += "()"
                 nodes[n["name"]] = {
-                    "name": n["name"], "label": row[f"{side}_label"], "file": file,
-                    "display": display, "parent": n["parent_class"] or "",
+                    "name": n["name"], "label": label, "file": file,
+                    "display": display, "parent": n["parent_class"],
                 }
-            if "rel" in row:
-                edges.append({"source": row["a"]["name"], "target": row["b"]["name"], "type": row["rel"]})
+            edges.append({"source": link["a"]["name"], "target": link["b"]["name"], "type": link["kind"]})
         return {"nodes": list(nodes.values()), "edges": edges}
     except Exception as e:
         logger.error(f"Graph load failed: {e}")
@@ -541,13 +509,12 @@ def _load_file_list(workspace):
             for path, n in counts.most_common(30)]
 
 
-def _check_neo4j():
+def _has_graph(workspace) -> bool:
+    from graphcoderag.storage.graph_store import GraphNotLoaded
     try:
-        from neo4j import GraphDatabase
-        with GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD)) as d:
-            d.verify_connectivity()
+        _open_graph(workspace).close()
         return True
-    except Exception:
+    except GraphNotLoaded:
         return False
 
 

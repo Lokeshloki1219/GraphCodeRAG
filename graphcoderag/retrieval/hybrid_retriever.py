@@ -25,7 +25,7 @@ from typing import List, Optional, Dict
 from graphcoderag.retrieval.vector_retriever import VectorRetriever, RetrievalResult
 from graphcoderag.retrieval.graph_retriever import GraphRetriever
 from graphcoderag.storage.faiss_store import FaissVectorStore
-from graphcoderag.storage.graph_store import GraphStore
+from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
 from graphcoderag.config import VECTOR_TOP_K, GRAPH_HOP_DEPTH, FINAL_TOP_K, GRAPH_SEED_COUNT, GRAPH_EDGE_FILTER
 
 import logging
@@ -51,26 +51,32 @@ class HybridRetriever:
         """
         Args:
             vector_store: Shared FaissVectorStore instance (created if None).
-            graph_store: Shared GraphStore instance (created if None).
+            graph_store: Shared GraphStore instance. If None, the graph beside the index is opened.
             collection_name: FAISS collection to open when vector_store is None.
         """
         if vector_store is None and collection_name:
             vector_store = FaissVectorStore(collection_name=collection_name)
         self.vector_retriever = VectorRetriever(vector_store)
-        try:
-            self.graph_retriever = GraphRetriever(graph_store)
-        except Exception as e:
-            logger.warning(f"Graph store unavailable ({e}), using vector-only mode")
-            self.graph_retriever = None
+        self._own_graph = None
+        if graph_store is None:
+            try:
+                graph_store = self._own_graph = GraphStore(self.vector_retriever.store.index_dir)
+            except GraphNotLoaded as e:
+                logger.warning(f"Graph store unavailable ({e}), using vector-only mode")
+        self.graph_retriever = GraphRetriever(graph_store) if graph_store else None
 
     def _expand(self, seed_ids: List[str], **options) -> list:
         """Graph neighbours of the seeds, minus any this index does not know.
 
-        Neo4j holds one project at a time, so it may be loaded with another one.
+        --skip-vector can leave an older index beside a newer graph.
         """
         known = self.vector_retriever.store.metadata
-        return [g for g in self.graph_retriever.expand_from_chunk_ids(seed_ids, **options)
-                if g.chunk_id in known]
+        try:
+            found = self.graph_retriever.expand_from_chunk_ids(seed_ids, **options)
+        except GraphNotLoaded as e:
+            logger.warning(f"Graph store unavailable ({e}), using vector results only")
+            return []
+        return [g for g in found if g.chunk_id in known]
 
     def retrieve(
         self,
@@ -279,24 +285,16 @@ class HybridRetriever:
 
             q_emb = embed_query(query)[0]  # (768,), L2-normalized, with query prefix
 
-            # Try to get embeddings from the AST vector store directly
-            # This is faster and more accurate than re-embedding chunk names
-            ast_store = self.vector_retriever.store
+            store = self.vector_retriever.store
 
             for gr in graph_only_chunks:
-                cos_sim = None
-
-                # Method 1: Look up stored embedding vector by chunk_id
-                if hasattr(ast_store, 'get_embedding_by_id'):
-                    stored_emb = ast_store.get_embedding_by_id(gr.chunk_id)
-                    if stored_emb is not None:
-                        cos_sim = float(np.dot(q_emb, stored_emb))
-
-                # Method 2: Fall back to embedding the chunk name
-                if cos_sim is None:
-                    text = gr.name or gr.chunk_id
-                    chunk_emb = embed_texts([text])[0]
-                    cos_sim = float(np.dot(q_emb, chunk_emb))
+                # Its own vector, or those of its parts if it is large
+                vectors = [store.get_embedding_by_id(gr.chunk_id)]
+                if vectors[0] is None:
+                    vectors = [store.get_embedding_by_id(part) for part in store.part_ids(gr.chunk_id)]
+                if not vectors:
+                    vectors = embed_texts([gr.name or gr.chunk_id])
+                cos_sim = max(float(np.dot(q_emb, v)) for v in vectors)
 
                 # SCALE MISMATCH FIX: VectorRetriever returns scores mapped via
                 # similarity = 1.0 - (distance / 2.0) where distance = 1.0 - cos_sim
@@ -413,9 +411,6 @@ class HybridRetriever:
                 r.name = r.name or meta.get("name", "")
 
     def close(self):
-        """Close underlying stores."""
-        if hasattr(self, 'graph_retriever') and self.graph_retriever:
-            try:
-                self.graph_retriever.close()
-            except Exception:
-                pass
+        """Close the graph if this retriever opened it."""
+        if self._own_graph:
+            self._own_graph.close()

@@ -2,11 +2,13 @@
 
 **Graph-Enhanced Code Retrieval-Augmented Generation**
 
-A hybrid RAG system that combines **AST-aware code chunking** with **Neo4j knowledge graph traversal** to improve code retrieval quality over standard vector-only RAG approaches.
+A hybrid RAG system that combines **AST-aware code chunking** with a **code graph** (one SQLite file per repository) to improve code retrieval quality over standard vector-only RAG approaches.
 
 > Built for AI for Engineers (Spring 2026) — Final Project
 
 ![Architecture](docs/graphcoderag_architecture_overview.jpg)
+
+*The picture shows the first version. The graph is now stored in a SQLite file per repository.*
 
 ---
 
@@ -20,8 +22,18 @@ Standard RAG only finds **semantically similar** code via vector cosine similari
 | `CALLS`      | Function call chains          |
 | `CONTAINS`   | Class → method relationships  |
 | `INHERITS`   | Class hierarchies             |
+| `INSTANTIATES` | Where objects of a class are created |
+| `DECORATES`  | Functions and classes under a decorator |
+| `REFERENCES` | Names used without a call: type hints, `isinstance`, callbacks |
 
-The goal is to surface files that vector search alone misses, such as callers, callees and parent classes. This gain is **not measured yet**: see [Evaluation Results](#evaluation-results).
+Links are followed exactly, across files: through imports, re-exports, `self`, `super()` and base classes. A link is stored only when the code shows where it leads.
+
+**What the graph is good for:** answering "who uses this, and how?" and "what does a change affect?".
+
+- In a random sample of 150 links between files in Click and pytest, all 150 were right. See [how this was checked](evaluation_results/link_accuracy_python.md).
+- It does **not** make search find more files so far. On our 30 questions about Click and pytest, exact links left file recall unchanged. See [Evaluation Results](#evaluation-results).
+- Calls on variables are not linked, because their type is not read yet. Every answer says how many calls could not be resolved.
+- Search follows every kind except `CONTAINS` and `REFERENCES`. References were not tried in search.
 
 ---
 
@@ -30,7 +42,7 @@ The goal is to surface files that vector search alone misses, such as callers, c
 | Component        | Technology                                    |
 |-----------------|-----------------------------------------------|
 | Code Parsing     | Tree-sitter (AST extraction)                 |
-| Knowledge Graph  | Neo4j 5.x (Cypher queries)                   |
+| Code Graph       | SQLite, built into Python (one file per repo) |
 | Vector Database  | **FAISS**                                    |
 | Embeddings       | **nomic-ai/CodeRankEmbed** (768d, 137M params) |
 | LLM              | Qwen 2.5 Coder 7B (local via Ollama)         |
@@ -45,7 +57,6 @@ The goal is to surface files that vector search alone misses, such as callers, c
 ### Prerequisites
 
 - **Python 3.10+**
-- **Neo4j Desktop** or Community Edition (running on `bolt://localhost:7687`)
 - **Ollama** with `qwen2.5-coder:7b-instruct` model pulled
 
 ### Setup
@@ -67,8 +78,7 @@ pip install -r requirements.txt
 # Copy .env.example to .env and fill in your settings
 # Local mode is the default — no paid API keys needed
 
-# 5. Start required services
-# Start Neo4j Desktop (or neo4j console)
+# 5. Start the local LLM
 ollama serve
 ollama pull qwen2.5-coder:7b-instruct
 ```
@@ -76,28 +86,36 @@ ollama pull qwen2.5-coder:7b-instruct
 ### Usage
 
 ```bash
-# Ingest a Python repository
-python run_ingestion.py --repo-path data/repos/click
+# Load a Python repository: from GitHub, or from a folder on this computer
 python run_ingestion.py --repo-url https://github.com/pallets/click
-# Neo4j holds one project's graph at a time: the one ingested last
+python run_ingestion.py --repo-path path/to/your/project
+# Every repository keeps its own index and graph, in its own folder
 
 # Query the codebase (CLI)
 python run_query.py --query "How does Click parse arguments?" --show-context
 python run_query.py --interactive
+python run_query.py --query "..." --repo click      # needed when several repositories are loaded
+
+# Ask the code graph (no LLM and no embedding model needed)
+python run_query.py --callers echo                  # who calls, creates, decorates with or refers to it?
+python run_query.py --impact Context.invoke         # how much can a change to it affect?
+python run_query.py --callers utils.py:echo         # when several files define the name
 
 # Launch the Web UI (FastAPI)
 uvicorn graphcoderag.app.api:app --reload --port 8000
 # Then open http://localhost:8000
 
-# Run SWE-bench evaluation (all 4 repos; replaces the graph in Neo4j)
+# Run SWE-bench evaluation (all 4 repos)
 python -m graphcoderag.evaluation.swebench_runner_v2 --retrieval-only
 
 # Generate final presentation metrics
 python scripts/compute_final_metrics.py
 
-# Run the fast tests (no model, no Neo4j)
-python -m pytest tests/test_regressions.py tests/test_all.py
+# Run the fast tests (no model, no network)
+python -m pytest tests/test_regressions.py tests/test_all.py tests/test_links.py tests/test_graph_store.py tests/test_cli.py
 ```
+
+**Coming from an older version?** Load your repositories again. Older loads have no graph file: the web app still searches them, but shows "No graph: load this repo again". The command line tools only see repositories loaded with this version.
 
 ---
 
@@ -108,14 +126,17 @@ GraphCodeRAG/
 ├── graphcoderag/                    # Core package
 │   ├── config.py                    # Central configuration (paths, models, keys)
 │   ├── ingestion/                   # Code parsing pipeline
-│   │   ├── file_scanner.py          # Walk and filter .py files
+│   │   ├── pipeline.py              # A folder in, chunks and links out
+│   │   ├── languages.py             # What differs per language (Python for now)
+│   │   ├── file_scanner.py          # Walk and filter code files
 │   │   ├── ast_parser.py            # Tree-sitter AST extraction
 │   │   ├── code_chunker.py          # Function/class/module chunking + metadata
-│   │   └── dependency_extractor.py  # IMPORTS/CALLS/CONTAINS/INHERITS edges
-│   ├── storage/                     # Dual database layer
+│   │   ├── dependency_extractor.py  # Calls, imports and base classes named in a file
+│   │   └── link_resolver.py         # What those names lead to, across files
+│   ├── storage/                     # Index and graph files
 │   │   ├── embedding.py             # CodeRankEmbed embedding (singleton)
 │   │   ├── faiss_store.py           # FAISS vector store + metadata indexes
-│   │   └── graph_store.py           # Neo4j knowledge graph + Cypher
+│   │   └── graph_store.py           # SQLite code graph, callers and impact
 │   ├── retrieval/                   # Hybrid retrieval engine
 │   │   ├── vector_retriever.py      # Two-phase filtered + unfiltered search
 │   │   ├── graph_retriever.py       # Multi-hop graph traversal (batched)
@@ -138,17 +159,21 @@ GraphCodeRAG/
 │           ├── styles/              # CSS stylesheets (6 files)
 │           └── scripts/             # Modular JS (13 files)
 ├── scripts/
+│   ├── check_search.py              # Compare search with saved results
 │   └── compute_final_metrics.py     # Generate presentation tables (7 metrics)
 ├── tests/
 │   ├── test_regressions.py          # Fast offline regression tests
-│   ├── test_all.py                  # Parser, chunker and edge tests
+│   ├── test_all.py                  # Parser, chunker and link tests
+│   ├── test_links.py                # Which links must and must not be made
+│   ├── test_graph_store.py          # The SQLite graph file
+│   ├── test_cli.py                  # The command line tools
 │   ├── test_two_tier.py             # Parent/child chunks (needs the embedding model)
-│   ├── test_retrieval.py            # Live check (needs an ingested repo + Neo4j)
+│   ├── test_retrieval.py            # Live check (needs a loaded repo)
 │   ├── test_metadata_retrieval.py   # Integration test suite (13 tests)
-│   └── test_hybrid_metadata.py      # Hybrid retrieval test with Neo4j
-├── evaluation_results/              # Saved May 2026 evaluation run
+│   └── test_hybrid_metadata.py      # Hybrid retrieval test (needs a loaded repo)
+├── evaluation_results/              # Saved evaluation runs, link accuracy check
 ├── run_ingestion.py                 # CLI: ingest a repository
-├── run_query.py                     # CLI: query the system
+├── run_query.py                     # CLI: questions, callers, impact
 └── requirements.txt                 # Python dependencies
 ```
 
@@ -206,11 +231,6 @@ All settings are controlled via a `.env` file:
 # Free local mode (default — no API keys needed)
 USE_LOCAL_LLM=true
 LOCAL_LLM_MODEL=qwen2.5-coder:7b-instruct
-
-# Neo4j
-NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=neo4j
-NEO4J_PASSWORD=your-neo4j-password
 
 # Gemini (for LLM-as-Judge evaluation)
 GEMINI_API_KEY=your-key-here

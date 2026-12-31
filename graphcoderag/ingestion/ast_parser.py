@@ -1,27 +1,28 @@
 """
-AST Parser — Parses Python source code into Tree-sitter Abstract Syntax Trees.
+AST Parser — Parses source code into Tree-sitter Abstract Syntax Trees.
 
 Responsibilities:
-- Initialize Tree-sitter with Python grammar
-- Parse a Python file's source code into an AST
+- Initialize Tree-sitter with the grammar of the file's language (see languages.py)
+- Parse a file's source code into an AST
 - Provide helper methods to find function/class definition nodes
 - Extract node text, line ranges, docstrings, signatures, and decorators
 
 Why Tree-sitter (not built-in ast module)?
 - Handles partial/broken syntax gracefully (common in real-world repos)
 - Very fast (parses large files in milliseconds)
-- Language-agnostic (extensible to other languages in the future)
+- Language-agnostic (one grammar per language)
 
 Usage:
-    from graphcoderag.ingestion.ast_parser import PythonASTParser
-    parser = PythonASTParser()
+    from graphcoderag.ingestion.ast_parser import CodeParser
+    parser = CodeParser()
     tree, source = parser.parse_file("/path/to/file.py")
     nodes = parser.extract_functions_and_classes(tree, source)
 """
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
-import tree_sitter_python as tspython
-from tree_sitter import Language, Parser
+import tree_sitter
+
+from graphcoderag.ingestion.languages import LANGUAGES
 
 
 @dataclass
@@ -39,59 +40,67 @@ class ASTNode:
     children: List["ASTNode"] = field(default_factory=list)  # Nested nodes
 
 
-class PythonASTParser:
-    """Parser that uses Tree-sitter to produce ASTs from Python source code."""
+class CodeParser:
+    """Parser that uses Tree-sitter to produce ASTs from source code."""
 
     def __init__(self):
-        """Initialize the Tree-sitter parser with the Python language."""
-        self.PY_LANGUAGE = Language(tspython.language())
-        self.parser = Parser(self.PY_LANGUAGE)
+        self._parsers = {}  # language name -> Tree-sitter parser
 
-    def parse_source(self, source_code: str):
+    def parse_source(self, source_code: str, language: str = "python"):
         """
-        Parse Python source code string into a Tree-sitter tree.
+        Parse a source code string into a Tree-sitter tree.
 
         Args:
-            source_code: Raw Python source code as a string.
+            source_code: Raw source code as a string.
+            language: A name in LANGUAGES.
 
         Returns:
             Tree-sitter Tree object.
         """
-        return self.parser.parse(bytes(source_code, "utf-8"))
+        if language not in self._parsers:
+            grammar = tree_sitter.Language(LANGUAGES[language].grammar())
+            self._parsers[language] = tree_sitter.Parser(grammar)
+        return self._parsers[language].parse(bytes(source_code, "utf-8"))
 
-    def parse_file(self, file_path: str) -> Tuple:
+    def parse_file(self, file_path: str, language: str = "python") -> Tuple:
         """
-        Parse a Python file into a Tree-sitter tree.
+        Parse a file into a Tree-sitter tree.
 
         Args:
-            file_path: Path to the .py file.
+            file_path: Path to the file.
+            language: A name in LANGUAGES.
 
         Returns:
             Tuple of (Tree-sitter Tree object, source_code string).
         """
         with open(file_path, "r", encoding="utf-8", errors="replace") as f:
             source_code = f.read()
-        tree = self.parse_source(source_code)
+        tree = self.parse_source(source_code, language)
         return tree, source_code
 
-    def extract_functions_and_classes(self, tree, source_code: str) -> List[ASTNode]:
+    def extract_functions_and_classes(
+        self, tree, source_code: str, language: str = "python"
+    ) -> List[ASTNode]:
         """
         Walk the AST and extract all top-level and nested function/class definitions.
 
         Args:
             tree: Tree-sitter tree object.
             source_code: Original source code string.
+            language: A name in LANGUAGES.
 
         Returns:
             List of ASTNode objects representing functions and classes.
         """
         source_bytes = bytes(source_code, "utf-8")
         nodes = []
+        functions = LANGUAGES[language].function_nodes
+        classes = LANGUAGES[language].class_nodes
 
         def _extract_node(ts_node, parent_class_name=None):
             """Recursively extract function and class definitions."""
             for child in ts_node.children:
-                if child.type in ("function_definition", "async_function_definition"):
+                if child.type in functions:
                     ast_node = self._build_ast_node(
                         child, source_bytes, "function", parent_class_name
                     )
@@ -101,7 +110,7 @@ class PythonASTParser:
                     if body:
                         _extract_node(body, parent_class_name=parent_class_name)
 
-                elif child.type == "class_definition":
+                elif child.type in classes:
                     ast_node = self._build_ast_node(
                         child, source_bytes, "class", parent_class_name
                     )
@@ -114,8 +123,8 @@ class PythonASTParser:
                 elif child.type == "decorated_definition":
                     # Handle decorated functions/classes
                     for sub in child.children:
-                        if sub.type in ("function_definition", "async_function_definition", "class_definition"):
-                            node_type = "function" if "function_definition" in sub.type else "class"
+                        if sub.type in functions + classes:
+                            node_type = "function" if sub.type in functions else "class"
                             ast_node = self._build_ast_node(
                                 child, source_bytes, node_type, parent_class_name
                             )

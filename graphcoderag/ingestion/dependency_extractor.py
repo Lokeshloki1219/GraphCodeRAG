@@ -1,293 +1,169 @@
 """
-Dependency Extractor — Analyzes Python ASTs to extract relationships.
+Dependency Extractor -- Lists the names a Python file uses: calls, decorators, imports, base
+classes, and names used without a call, such as type hints or a function passed along.
 
-Extracts 4 types of directed edges:
-- IMPORTS:  module A imports name B from module C
-- CALLS:    function X calls function Y
-- CONTAINS: class P contains method Q
-- INHERITS: class R extends class S
-
-These edges are stored in Neo4j to enable multi-hop graph traversal
-during retrieval. This is what makes GraphCodeRAG aware of code structure
-beyond simple text similarity.
+It looks at one file at a time and does not know what a name leads to. link_resolver.py
+turns these references into the links of the code graph.
 
 Usage:
-    from graphcoderag.ingestion.dependency_extractor import DependencyExtractor
-    extractor = DependencyExtractor()
-    edges = extractor.extract_from_file(tree, source_code, file_path)
+    from graphcoderag.ingestion.dependency_extractor import extract_references
+    references = extract_references(tree, source_code, file_path)
 """
+import re
 from dataclasses import dataclass
 from typing import List
 
 
-@dataclass
-class DependencyEdge:
-    """Represents a directed edge between two code entities."""
-    source_file: str        # File containing the source entity
-    source_name: str        # Name of the source entity
-    target_name: str        # Name of the target entity
-    target_module: str      # Module path of the target (for imports)
-    edge_type: str          # "IMPORTS", "CALLS", "CONTAINS", "INHERITS"
-    line_number: int        # Line where this relationship is defined
+@dataclass(frozen=True)
+class Reference:
+    """A name used in a file, before it is known what it leads to."""
+    kind: str          # "call", "decorate", "use", "import" or "inherit"
+    file: str
+    line: int
+    name: str          # call: "helper", "self.save", "super().save"; import: the name, "*" or ""
+    module: str = ""   # import only, with its dots: "..core"
+    alias: str = ""    # import: its "as" name; inherit: the class that has this base
 
 
-class DependencyExtractor:
-    """Extracts dependency relationships from Python ASTs."""
+# Node type -> the field that gives a value to a name
+BINDS = {
+    "assignment": "left", "augmented_assignment": "left", "for_statement": "left", "for_in_clause": "left",
+    "named_expression": "name", "as_pattern": "alias", "default_parameter": "name",
+    "typed_default_parameter": "name",
+}
+PATTERNS = ("pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern",
+            "dictionary_splat_pattern", "as_pattern_target")
+# Names given a value inside one of these are not the file's names of the same spelling
+SCOPES = ("function_definition", "lambda", "list_comprehension", "set_comprehension",
+          "dictionary_comprehension", "generator_expression")
 
-    def extract_from_file(
-        self, tree, source_code: str, rel_file_path: str
-    ) -> List[DependencyEdge]:
-        """
-        Extract all dependency edges from a parsed file.
+# Types that take plain text -> the first argument that can be text: Annotated[str, "the name"]
+PLAIN_ARGUMENTS = {"Literal": 0, "Annotated": 1}
 
-        Args:
-            tree: Tree-sitter tree object.
-            source_code: Original source code.
-            rel_file_path: Relative file path within the repo.
 
-        Returns:
-            List of DependencyEdge objects.
-        """
-        source_bytes = bytes(source_code, "utf-8")
-        edges: List[DependencyEdge] = []
+def _bound(node) -> list:
+    """The identifiers that this node itself gives a value: assignment targets and parameters."""
+    if node.type in BINDS:
+        patterns = [node.child_by_field_name(BINDS[node.type])]
+    else:
+        patterns = list(node.named_children) if node.type in ("parameters", "lambda_parameters") else []
+    found = []
+    while patterns:
+        pattern = patterns.pop()
+        if pattern is None:
+            continue
+        if pattern.type == "identifier":
+            found.append(pattern)
+        elif pattern.type == "typed_parameter":
+            patterns.append(pattern.named_children[0])
+        elif pattern.type in PATTERNS:
+            patterns.extend(pattern.named_children)
+    return found
 
-        edges.extend(self._extract_imports(tree.root_node, source_bytes, rel_file_path))
-        edges.extend(self._extract_calls(tree.root_node, source_bytes, rel_file_path))
-        edges.extend(self._extract_containment(tree.root_node, source_bytes, rel_file_path))
-        edges.extend(self._extract_inheritance(tree.root_node, source_bytes, rel_file_path))
 
-        return edges
+def _is_dotted(node) -> bool:
+    """a or a.b.c, but not a().b"""
+    while node.type == "attribute":
+        node = node.child_by_field_name("object")
+    return node.type == "identifier"
 
-    def _extract_imports(self, root_node, source_bytes, file_path) -> List[DependencyEdge]:
-        """
-        Extract import statements: 'import X' and 'from X import Y'.
-        Only processes top-level import nodes (direct children of root).
-        """
-        edges = []
-        for node in root_node.children:
-            if node.type == "import_statement":
-                # import module_name
-                for child in node.children:
-                    if child.type == "dotted_name":
-                        module_name = self._node_text(child, source_bytes)
-                        edges.append(DependencyEdge(
-                            source_file=file_path,
-                            source_name=file_path,
-                            target_name=module_name,
-                            target_module=module_name,
-                            edge_type="IMPORTS",
-                            line_number=node.start_point[0] + 1,
-                        ))
-                    elif child.type == "aliased_import":
-                        dotted = self._find_child(child, "dotted_name")
-                        if dotted:
-                            module_name = self._node_text(dotted, source_bytes)
-                            edges.append(DependencyEdge(
-                                source_file=file_path,
-                                source_name=file_path,
-                                target_name=module_name,
-                                target_module=module_name,
-                                edge_type="IMPORTS",
-                                line_number=node.start_point[0] + 1,
-                            ))
 
-            elif node.type == "import_from_statement":
-                # from module import name1, name2
-                module_name = self._extract_import_from_module(node, source_bytes)
-                imported_names = self._extract_imported_names(node, source_bytes)
+def extract_references(tree, source_code: str, file: str) -> List[Reference]:
+    """Every name the file uses that may lead to a definition, in the order of the source."""
+    source = source_code.encode("utf-8")
 
-                for name in imported_names:
-                    edges.append(DependencyEdge(
-                        source_file=file_path,
-                        source_name=file_path,
-                        target_name=name,
-                        target_module=module_name,
-                        edge_type="IMPORTS",
-                        line_number=node.start_point[0] + 1,
-                    ))
-        return edges
+    def text(node) -> str:
+        return source[node.start_byte:node.end_byte].decode("utf-8") if node else ""
 
-    def _extract_import_from_module(self, node, source_bytes) -> str:
-        """Extract the module name from a 'from X import Y' statement."""
-        # Collect relative import dots
-        parts = []
-        found_from = False
-        for child in node.children:
-            text = self._node_text(child, source_bytes)
-            if text == "from":
-                found_from = True
+    def local_names(scope) -> frozenset:
+        names, waiting = set(), list(scope.children)
+        while waiting:
+            node = waiting.pop()
+            names.update(map(text, _bound(node)))
+            if node.type not in ("function_definition", "class_definition"):
+                waiting.extend(node.children)
+        return frozenset(names)
+
+    found: List[Reference] = []
+
+    def use(name: str, line: int, local: frozenset):
+        first = name.split(".")[0]
+        if name not in ("self", "cls") and (first not in local or first in ("self", "cls")):
+            found.append(Reference("use", file, line, name))
+
+    skipped = set()  # ids of nodes that name something instead of using it
+    hints = set()  # ids of nodes in type hints already searched for quoted names
+    waiting = [(tree.root_node, "", frozenset())]
+    while waiting:
+        node, role, local = waiting.pop()  # role: "call" or "decorate" for the name that is called
+        line = node.start_point[0] + 1
+        if node.id in skipped:
+            continue
+
+        if role == "call" or role and node.type != "call":
+            found.append(Reference(role, file, line, text(node)))
+            if _is_dotted(node):
+                if node.type == "attribute":  # Color.parse() also uses Color
+                    use(text(node.child_by_field_name("object")), line, local)
                 continue
-            if text == "import":
-                break
-            if found_from:
-                if child.type == "relative_import":
-                    for sub in child.children:
-                        parts.append(self._node_text(sub, source_bytes))
-                elif child.type in ("dotted_name", "identifier"):
-                    parts.append(text)
-        return "".join(parts) if parts else ""
+        elif node.type in ("identifier", "attribute") and _is_dotted(node):
+            use(text(node), line, local)
+            continue
 
-    def _extract_imported_names(self, node, source_bytes) -> List[str]:
-        """Extract the imported names from 'from X import name1, name2'."""
-        names = []
-        found_import = False
-        for child in node.children:
-            text = self._node_text(child, source_bytes)
-            if text == "import":
-                found_import = True
-                continue
-            if not found_import:
-                continue
-            if child.type in ("dotted_name", "identifier"):
-                names.append(text)
-            elif child.type == "aliased_import":
-                # from X import Y as Z  -> we care about Y
-                for sub in child.children:
-                    if sub.type in ("dotted_name", "identifier"):
-                        names.append(self._node_text(sub, source_bytes))
-                        break
-            elif child.type == "import_list":
-                # Parenthesized import list
-                for sub in child.children:
-                    if sub.type in ("dotted_name", "identifier"):
-                        names.append(self._node_text(sub, source_bytes))
-                    elif sub.type == "aliased_import":
-                        for subsub in sub.children:
-                            if subsub.type in ("dotted_name", "identifier"):
-                                names.append(self._node_text(subsub, source_bytes))
-                                break
-        return names
+        elif node.type == "type" and node.id not in hints:
+            parts, plain = [node], set()  # plain: ids of nodes whose strings are not type hints
+            while parts:  # quoted type hints
+                part = parts.pop()
+                parts.extend(part.children)
+                hints.add(part.id)
+                if part.type in ("generic_type", "subscript"):
+                    first = PLAIN_ARGUMENTS.get(text(part).partition("[")[0].split(".")[-1].strip())
+                    arguments = [a for n in part.named_children[1:]
+                                 for a in (n.named_children if n.type == "type_parameter" else [n])]
+                    plain.update(a.id for a in arguments[first:] if first is not None)
+                if part.type == "call" or part.id in plain:
+                    plain.update(child.id for child in part.children)
+                elif part.type == "string_content":
+                    quoted = re.sub(r"(['\"]).*?\1", "", text(part))  # "Literal['a']"
+                    for name in re.findall(r"[^\W\d][\w.]*", quoted):
+                        use(name, line, local)
 
-    def _extract_calls(self, root_node, source_bytes, file_path) -> List[DependencyEdge]:
-        """
-        Extract function calls within function/method bodies.
-        For each function definition, find all call expressions inside it.
-        """
-        edges = []
-        seen_calls = set()  # Avoid duplicate edges
-        functions = list(self._iter_definitions(root_node, "function_definition", source_bytes))
-        methods = {name for _, name, owner in functions if owner}
+        elif node.type == "class_definition":
+            bases = node.child_by_field_name("superclasses")
+            for base in bases.named_children if bases else []:
+                if base.type == "subscript":  # Base[int]
+                    base = base.child_by_field_name("value")
+                if base.type in ("identifier", "attribute"):
+                    skipped.add(base.id)
+                    found.append(Reference(
+                        "inherit", file, line, text(base), alias=text(node.child_by_field_name("name"))))
 
-        for func_node, func_name, owner in functions:
-            for call_node in self._walk_descendants(func_node):
-                if call_node.type == "call":
-                    called_name = self._get_call_name(call_node, source_bytes)
-                    # self.x() inside class C is C.x, when C itself defines x
-                    receiver, _, attr = called_name.partition(".")
-                    if owner and receiver in ("self", "cls"):
-                        own_method = f"{func_name.rsplit('.', 1)[0]}.{attr}"
-                        if own_method in methods:
-                            called_name = own_method
-                    # Skip recursive calls: self-loop edges add no value for
-                    # graph retrieval (the function already contains itself)
-                    if called_name and called_name != func_name:
-                        edge_key = (file_path, func_name, called_name)
-                        if edge_key not in seen_calls:
-                            seen_calls.add(edge_key)
-                            edges.append(DependencyEdge(
-                                source_file=file_path,
-                                source_name=func_name,
-                                target_name=called_name,
-                                target_module="",
-                                edge_type="CALLS",
-                                line_number=call_node.start_point[0] + 1,
-                            ))
-        return edges
+        elif node.type in ("import_statement", "import_from_statement"):
+            module = text(node.child_by_field_name("module_name")).replace(" ", "")
+            if any(child.type == "wildcard_import" for child in node.children):
+                found.append(Reference("import", file, line, "*", module))
+            for item in node.children_by_field_name("name"):
+                alias = item.child_by_field_name("alias")
+                name = text(item.child_by_field_name("name") if alias else item)
+                if module:
+                    found.append(Reference("import", file, line, name, module, text(alias)))
+                else:  # import a.b
+                    found.append(Reference("import", file, line, "", name, text(alias)))
+            continue
 
-    def _extract_containment(self, root_node, source_bytes, file_path) -> List[DependencyEdge]:
-        """Extract class-method containment: class P contains method Q."""
-        return [
-            DependencyEdge(
-                source_file=file_path,
-                source_name=owner,
-                target_name=method_name,
-                target_module="",
-                edge_type="CONTAINS",
-                line_number=node.start_point[0] + 1,
-            )
-            for node, method_name, owner in self._iter_definitions(
-                root_node, "function_definition", source_bytes)
-            if owner
-        ]
-
-    def _extract_inheritance(self, root_node, source_bytes, file_path) -> List[DependencyEdge]:
-        """Extract class inheritance: class R(S) -> R INHERITS S."""
-        edges = []
-        for class_node, class_name, _ in self._iter_definitions(
-                root_node, "class_definition", source_bytes):
-            arg_list = self._find_child(class_node, "argument_list")
-            if not arg_list:
-                continue
-            for child in arg_list.children:
-                if child.type in ("identifier", "attribute", "dotted_name"):
-                    parent_name = self._node_text(child, source_bytes)
-                    if parent_name not in (",", "(", ")"):
-                        edges.append(DependencyEdge(
-                            source_file=file_path,
-                            source_name=class_name,
-                            target_name=parent_name,
-                            target_module="",
-                            edge_type="INHERITS",
-                            line_number=class_node.start_point[0] + 1,
-                        ))
-        return edges
-
-    # ── Helpers ──────────────────────────────────────────────────────────
-
-    def _iter_definitions(self, root_node, def_type: str, source_bytes: bytes, owner: str = ""):
-        """
-        Yield (node, name, owner) for top-level definitions and those inside classes.
-
-        Names match the graph nodes (CodeChunk.display_name): "Class.method" for a
-        method, and `owner` is the name of the class node that contains it.
-        """
-        for child in root_node.children:
-            if child.type == "decorated_definition":
-                child = child.child_by_field_name("definition") or child
-            bare_name = self._get_definition_name(child, source_bytes)
-            name = f"{owner.rsplit('.', 1)[-1]}.{bare_name}" if owner else bare_name
-            if child.type == def_type:
-                yield child, name, owner
-            if child.type == "class_definition":
-                body = self._find_child(child, "block")
-                if body:
-                    yield from self._iter_definitions(body, def_type, source_bytes, name)
-
-    @staticmethod
-    def _walk_descendants(node):
-        """Walk all descendant nodes (DFS)."""
-        stack = list(node.children)
-        while stack:
-            current = stack.pop()
-            yield current
-            stack.extend(reversed(current.children))
-
-    @staticmethod
-    def _node_text(node, source_bytes: bytes) -> str:
-        return source_bytes[node.start_byte:node.end_byte].decode("utf-8")
-
-    @staticmethod
-    def _get_definition_name(node, source_bytes: bytes) -> str:
-        for child in node.children:
-            if child.type == "identifier":
-                return source_bytes[child.start_byte:child.end_byte].decode("utf-8")
-        return "<unknown>"
-
-    @staticmethod
-    def _get_call_name(call_node, source_bytes: bytes) -> str:
-        if not call_node.children:
-            return ""
-        func_ref = call_node.children[0]
-        if func_ref.type == "identifier":
-            return source_bytes[func_ref.start_byte:func_ref.end_byte].decode("utf-8")
-        elif func_ref.type == "attribute":
-            # e.g. self.method() or cls.method() or module.func()
-            return source_bytes[func_ref.start_byte:func_ref.end_byte].decode("utf-8")
-        return ""
-
-    @staticmethod
-    def _find_child(node, child_type: str):
-        for child in node.children:
-            if child.type == child_type:
-                return child
-        return None
+        skipped.update(n.id for n in _bound(node))
+        if node.type in ("function_definition", "class_definition", "keyword_argument"):
+            skipped.add(node.child_by_field_name("name").id)
+        elif node.type == "attribute":  # a().b
+            skipped.add(node.child_by_field_name("attribute").id)
+        if node.type in SCOPES:
+            local = local | local_names(node)
+        called = node.child_by_field_name("function") if node.type == "call" else None
+        for child in reversed(node.children):
+            child_role = ""
+            if called and child.id == called.id:
+                child_role = role or "call"
+            elif node.type == "decorator" and child.type in ("call", "identifier", "attribute"):
+                child_role = "decorate"
+            waiting.append((child, child_role, local))
+    return found

@@ -6,8 +6,8 @@ Computes 7 metrics from the SWE-bench evaluation JSON at K=1, K=5, K=10:
   1. MRR (Mean Reciprocal Rank)
   2. NDCG (Normalized Discounted Cumulative Gain)
   3. File Recall + Hit Rate@1
-  4. Graph Contribution Rate (requires live Neo4j + FAISS)
-  5. Query Latency Breakdown (requires live Neo4j + FAISS)
+  4. Graph Contribution Rate (requires the evaluation indexes and graphs)
+  5. Query Latency Breakdown (requires the evaluation indexes and graphs)
   6. Qualitative Example
   7. Master Summary Table
 
@@ -251,7 +251,7 @@ def compute_graph_contribution(data, live=False):
     print("=" * 100)
 
     if not live:
-        print("  [SKIP] Requires --live flag (needs Neo4j + FAISS running)")
+        print("  [SKIP] Requires --live flag (needs the evaluation indexes and graphs)")
         print("  Run: python scripts/compute_final_metrics.py --live")
         return None
 
@@ -316,7 +316,7 @@ def compute_latency_breakdown(data, live=False):
     print("=" * 100)
 
     if not live:
-        print("  [SKIP] Requires --live flag (needs Neo4j + FAISS running)")
+        print("  [SKIP] Requires --live flag (needs the evaluation indexes and graphs)")
         print("  Run: python scripts/compute_final_metrics.py --live")
         return None
 

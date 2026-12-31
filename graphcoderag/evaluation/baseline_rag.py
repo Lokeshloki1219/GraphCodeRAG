@@ -5,7 +5,7 @@ This is the conventional RAG approach that GraphCodeRAG aims to beat:
   - Recursive character splitting (512 characters, 50-character overlap)
   - Same files, embedding model and FAISS store as the main pipeline
   - Vector-only cosine similarity retrieval
-  - NO AST parsing, NO graph traversal, NO Neo4j
+  - NO AST parsing, NO graph traversal
 
 Used as the controlled baseline in our A/B evaluation.
 """
