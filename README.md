@@ -182,7 +182,7 @@ Good to know:
 - **Large repositories without a graphics card:** Claude Code stops a call that shows no progress for 30 minutes. Load a repository with more than about 9,000 pieces of code with `run_ingestion.py` the first time.
 - **Test files are not loaded,** so uses in tests are not listed. Every answer about uses says so, and how many calls could not be resolved.
 
-**Coming from an older version?** Load your repositories once more. That keeps what was embedded before, so it takes seconds. Until then, search on the command line and in the MCP server says "Load it again". Loads from before the code graph: the web app still searches them, but shows "No graph: load this repo again".
+**Coming from an older version?** Load your repositories once more with `run_ingestion.py`. The command line and the MCP server only see repositories loaded that way with a recent version; anything older is embedded again completely, which can take minutes. If search says "Load it again", only the word index is missing: that load keeps what was embedded and takes seconds. The web app still searches loads from before the code graph, but shows "No graph: load this repo again".
 
 ---
 
@@ -268,8 +268,9 @@ These 64 questions come from four projects that were held back: they were not us
 
 - **The first result alone.** It held all changed files 34 times, with the graph 37 times.
 - **The exact functions.** All changed functions were found 18 times, with the graph 21 times.
+- **The clue "past changes" shows no clear gain of its own.** With it, search found all changed files on 52 questions, without it on 50 (3 better, 1 worse, p = 0.625). Most of the gain comes from the other parts of the new search.
 
-Both differences can easily be chance (p = 0.648 each). So the claim is only this: all the needed files are among the 10 results more often.
+These differences can easily be chance (p = 0.648 for each of the first two). So the claim is only this: all the needed files are among the 10 results more often.
 
 ### All numbers of the final test
 
