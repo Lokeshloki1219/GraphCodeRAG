@@ -139,6 +139,7 @@
       <div><dt>Links</dt><dd id="stat-edges">0</dd></div>
       <div><dt>Searchable pieces</dt><dd id="stat-chunks">0</dd></div>
     </dl>
+    <details class="past" id="past-note" hidden><summary>Search without past changes</summary><p></p></details>
   </aside>
 
   <!-- Ask -->
@@ -148,12 +149,6 @@
     <form class="composer" id="composer">
       <textarea id="cinput" rows="1" placeholder="Ask about this repository" aria-label="Your question"></textarea>
       <div class="composer-row">
-        <fieldset class="modes" id="mode-toggle">
-          <legend class="sr-only">How to search</legend>
-          <label title="Search by meaning, then follow links in the code"><input type="radio" name="mode" value="hybrid" checked><span class="long">Meaning and links</span><span class="short">Both</span></label>
-          <label title="Search by meaning only"><input type="radio" name="mode" value="vector">Meaning</label>
-          <label title="Follow links in the code only"><input type="radio" name="mode" value="graph">Links</label>
-        </fieldset>
         <button type="button" class="link-btn" id="btn-demo" hidden>Bug reports</button>
         <button class="btn btn-main btn-send" id="btn-send" title="Ask (Enter)">Ask</button>
       </div>

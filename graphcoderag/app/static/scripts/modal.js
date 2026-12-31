@@ -28,6 +28,12 @@ const Loader = {
     if (!this.busy) $('input-repo').focus();
   },
 
+  /** Load the open repository again */
+  again() {
+    const ws = AppState.workspaces.find(w => w.id === AppState.activeWorkspaceId);
+    if (ws) this.load(ws.repo, ws.branch); else this.open();
+  },
+
   _error(message) {
     $('load-error').textContent = message;
     $('input-repo').setAttribute('aria-invalid', !!message);

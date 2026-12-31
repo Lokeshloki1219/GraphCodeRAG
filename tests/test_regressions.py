@@ -385,7 +385,7 @@ def test_ingest_fills_the_index_that_chat_reads(ingested, monkeypatch):
     monkeypatch.setattr(LLMGenerator, "__init__", lambda self: None)
     monkeypatch.setattr(LLMGenerator, "generate", lambda self, q, results: f"{len(results)} chunks")
     answer = api._run_query("Runner", wm.get_active())
-    assert answer["trace"]["merged_count"] > 0
+    assert answer["trace"]["sources"]
 
 
 def test_ingesting_again_replaces_old_code(ingested):
@@ -486,7 +486,7 @@ def test_reply_is_saved_to_the_workspace_that_asked(ingested, monkeypatch):
     wm, _ = ingested
     asked = wm.get_active()
 
-    def switch_while_answering(query, workspace, mode):
+    def switch_while_answering(query, workspace):
         wm.create_workspace("other")
         return {"role": "assistant", "content": "answer"}
     monkeypatch.setattr(api, "_run_query", switch_while_answering)

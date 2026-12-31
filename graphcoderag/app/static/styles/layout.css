@@ -32,6 +32,9 @@
 .counts div { display: flex; justify-content: space-between; }
 .counts dt { color: var(--ink-3); }
 .counts dd { font-weight: 600; }
+.past { margin: 0 -16px; padding: 0 16px 12px; font-size: 13px; line-height: 20px; }
+.past summary { cursor: pointer; }
+.past p { max-height: 200px; overflow-y: auto; color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
 
 /* Ask */
 .ask { position: absolute; z-index: 2; inset: 14px var(--gap) var(--gap) auto; width: var(--ask); display: flex; flex-direction: column; overflow: hidden; animation: slide-in 520ms var(--ease); }

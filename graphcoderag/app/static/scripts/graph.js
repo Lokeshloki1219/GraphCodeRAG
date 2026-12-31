@@ -1,6 +1,6 @@
 /* The map of the repository.
    Folders are lands and files are towns on them. Opening a file shows the functions and classes inside it.
-   After a question, the map shows which files were found by meaning and which through links. */
+   After a question, the map shows the files that the answer is based on. */
 
 const KINDS = { CALLS: 'Calls', IMPORTS: 'Imports', INHERITS: 'Inherits', INSTANTIATES: 'Creates', DECORATES: 'Decorates', REFERENCES: 'Mentions', CONTAINS: 'Contains' };
 const KIND_NOUNS = { CALLS: ['call', 'calls'], IMPORTS: ['import', 'imports'], INHERITS: ['subclass', 'subclasses'], INSTANTIATES: ['object made', 'objects made'], DECORATES: ['decorator', 'decorators'], REFERENCES: ['mention', 'mentions'], CONTAINS: ['member', 'members'] };
@@ -15,6 +15,7 @@ const Graph = {
   _byId: new Map(),
   _route: null,     // sources of an answer that should be showing
   _steps: 0,        // changes when a running animation must stop
+  _reach: [],       // files that a change to the selected one can reach, once asked for
   _colours: new Map(),  // file → colour of its folder
 
   /** The colour of the folder a file lies in, or of plain paper when it has none on the map */
@@ -50,11 +51,7 @@ const Graph = {
     $('inspector').addEventListener('pointerover', (e) => this._focus(this._byId.get(e.target.closest('li button')?.dataset.id) || this.selected));
     $('inspector').addEventListener('pointerleave', () => this._focus(this.selected));
     $('route-key').addEventListener('click', (e) => { if (e.target.closest('button')) this.clearRoute(); });
-    $('map-note').addEventListener('click', (e) => {
-      if (!e.target.closest('button')) return;
-      const ws = AppState.workspaces.find(w => w.id === AppState.activeWorkspaceId);
-      if (ws) Loader.load(ws.repo, ws.branch); else Loader.open();
-    });
+    $('map-note').addEventListener('click', (e) => { if (e.target.closest('button')) Loader.again(); });
 
     // The map has no size while another view is open. It is fitted, and a waiting route shown, once it has one.
     new ResizeObserver(() => {
@@ -373,6 +370,7 @@ const Graph = {
   _focus(n) {
     if (!this._node || this.svg.classed('example')) return;
     const near = new Set(n ? [n] : []);
+    if (n && n === this.selected) for (const o of this._reach) near.add(o);
     this._link.classed('on', l => {
       const on = !!n && (l.source === n || l.target === n) && (!this._kind || l.kinds[this._kind]);
       if (on) near.add(l.source).add(l.target);
@@ -427,6 +425,7 @@ const Graph = {
   select(n) {
     if (n && Stage.narrow()) Stage.toggleFiles(false);
     this.selected = n;
+    this._reach = [];
     this._node?.classed('selected', o => o === n);
     this._focus(n);
     if (n?.type === 'file') Events.emit('file:current', n.id);
@@ -455,19 +454,45 @@ const Graph = {
         ? escapeHTML(n.id.split('/').slice(0, -1).join('/') || 'Top folder') + (n.capital && !this.file ? ', its biggest file' : '')
         : `${{ class: 'Class', module: 'Code' }[n.type] || 'Function'}, lines ${n.start_line} to ${n.end_line}`}</p>
       ${ways ? `<div class="who" tabindex="-1">${ways}</div>` : `<p class="hint">${AppState.map.graph ? 'No links to or from it were found.' : 'Load this repository again to see what uses it.'}</p>`}
+      ${AppState.map.graph ? '<p class="hint">Some uses can be missing: calls on variables of an unknown type are left out, and most test files are not loaded.</p>' : ''}
       <div class="actions"><button class="btn btn-main" data-do="code">Open code</button>
-        ${isFile && AppState.map.graph ? '<button class="btn" data-do="inside">Look inside</button>' : ''}</div>`;
+        ${isFile && AppState.map.graph ? '<button class="btn" data-do="inside">Look inside</button>' : ''}
+        ${usedBy && isFile && !this.file ? '<button class="btn" data-do="impact">What could break?</button>' : ''}</div>`;
 
     const dot = this._node.filter(o => o === n).select('.body').node().getBoundingClientRect(), box = card.getBoundingClientRect();
     if (box.width && (compact() || (dot.left < box.right + 8 && dot.bottom > box.top - 24))) this._center(n);
   },
 
+  /** On the card: every file that a change to this one can reach, also through others */
+  async _impact(n, button) {
+    button.disabled = true;
+    const data = await API.get(`/impact?file=${encodeURIComponent(n.id)}`);
+    button.disabled = false;
+    if (!data || this.selected !== n) return;
+    const files = (count) => `${count} file${count === 1 ? '' : 's'}`;
+    $('inspector').querySelector('.who').innerHTML = `<p>${data.files.length
+      ? `A change here can reach ${files(data.files.length)}, up to 3 steps away. It does not have to break them.`
+      : 'Nothing was found that a change here can reach.'}</p>${[...d3.group(data.files, f => f.steps)].map(([steps, found]) =>
+      `<h4>${steps === 1 ? 'Directly' : `${steps} steps away`}: ${files(found.length)}</h4><ul>${found.map(f =>
+        `<li><button data-id="${escapeHTML(f.id)}" title="${escapeHTML(f.id)}"><span>${escapeHTML(fileLabel(f.id))}</span></button></li>`).join('')}</ul>`).join('')}`;
+    button.dataset.do = 'uses';
+    button.textContent = 'Who uses it?';
+    this._reach = data.files.map(f => this._byId.get(f.id)).filter(Boolean);
+    this._focus(n);
+    this._center(n);
+  },
+
   _inspectorClick(e) {
     const button = e.target.closest('button');
     if (!button) return;
-    if (button.dataset.id) this.select(this._byId.get(button.dataset.id));
+    if (button.dataset.id) {
+      const n = this._byId.get(button.dataset.id);
+      if (n) this.select(n); else CodeViewer.open({ file: button.dataset.id });  // not on a map that was cut
+    }
     else if (button.dataset.do === 'code') this._openCode(this.selected);
     else if (button.dataset.do === 'inside') this.showFile(this.selected.id);
+    else if (button.dataset.do === 'impact') this._impact(this.selected, button);
+    else if (button.dataset.do === 'uses') this.select(this.selected);
     else this.select(null);
   },
 
@@ -518,7 +543,7 @@ const Graph = {
     this.sweeps.selectAll('circle').data([0, 1]).join('circle').attr('class', 'sweep').attr('r', r);
   },
 
-  /** Show where the sources of an answer are and how they were found */
+  /** Show where the sources of an answer are */
   route(sources) {
     this._route = sources;
     if (!this._visible()) { this._pending = sources; return; }
@@ -533,69 +558,57 @@ const Graph = {
     this._route = this._pending = null;
     this.routes.selectAll('*').remove();
     this.svg.classed('routed', false);
-    this._node.classed('lit meaning links both', false);
+    this._node.classed('lit', false);
     $('route-key').hidden = true;
-    Events.emit('route:changed', new Map());
+    Events.emit('route:changed', new Set());
     this._moved = false;
     this.fit();
   },
 
-  /** Path → meaning, links or both, in the order of the answer's sources */
-  _how(sources) {
-    const how = new Map();
-    for (const s of sources) {
-      const now = { vector: 'meaning', graph: 'links' }[s.source] || 'both', before = how.get(s.file);
-      how.set(s.file, !before || before === now ? now : 'both');
-    }
-    return how;
-  },
+  /** The files of an answer's sources, best first */
+  _files(sources) { return new Set(sources.map(s => s.file)); },
 
-  _focusOfRoute() { return this._route && !this.file ? [...this._how(this._route).keys()].map(p => this._byId.get(p)).filter(Boolean) : null; },
+  _focusOfRoute() { return this._route && !this.file ? [...this._files(this._route)].map(p => this._byId.get(p)).filter(Boolean) : null; },
 
   async _markRoute(sources, animate) {
-    const step = ++this._steps, how = this._how(sources);
+    const step = ++this._steps, paths = this._files(sources);
     const stop = () => step !== this._steps;
     const wait = (ms) => animate && new Promise(done => setTimeout(done, ms));
     this.routes.selectAll('*').remove();
-    this._node.classed('lit meaning links both', false);
-    Events.emit('route:changed', how);
+    this._node.classed('lit', false);
+    Events.emit('route:changed', paths);
 
-    const found = [...how].map(([path, h]) => [this._byId.get(path), h]).filter(([n]) => n);
+    const found = [...paths].map(path => this._byId.get(path)).filter(Boolean);
     this.svg.classed('routed', found.length > 0);
     const key = $('route-key'), files = (n) => `${n} file${n > 1 ? 's' : ''}`;
     key.innerHTML = `<p>${found.length ? `${files(found.length)} of the answer` : 'Not on this map'}<small>${
-      found.length === how.size ? 'Red shows where they are' : found.length ? `${files(how.size - found.length)} not on this map` : 'The files of this answer are not on it. They may come from an older load.'
+      found.length === paths.size ? 'Red shows where they are and how they are linked' : found.length ? `${files(paths.size - found.length)} not on this map` : 'The files of this answer are not on it. They may come from an older load.'
     }</small></p><button class="btn">Clear</button>`;
     key.hidden = false;
-    if (animate) { this._moved = false; this.fit(found.map(f => f[0])); await wait(450); if (stop()) return; }
+    if (animate) { this._moved = false; this.fit(found); await wait(450); if (stop()) return; }
 
     const lit = new Set();
-    const light = (n, h) => {
+    const light = (n) => {
       lit.add(n);
-      this._node.filter(o => o === n).classed(`lit ${h}`, true);
-      if (animate) this.routes.append('circle').attr('class', `ripple ${h}`).attr('cx', n.x).attr('cy', n.y).attr('r', n.r)
+      this._node.filter(o => o === n).classed('lit', true);
+      if (animate) this.routes.append('circle').attr('class', 'ripple').attr('cx', n.x).attr('cy', n.y).attr('r', n.r)
         .on('animationend', function () { this.remove(); });
     };
-    for (const [n, h] of found.filter(f => f[1] !== 'links')) {
-      light(n, h);
-      await wait(150);
-      if (stop()) return;
-    }
-    for (const [n, h] of found.filter(f => f[1] !== 'meaning')) {
+    for (const n of found) {
       const path = this._path(lit, n);
       for (const pair of path) {
         this.routes.append('path').datum(pair).attr('class', 'route').attr('pathLength', 1).attr('d', this._curve(...pair)).classed('drawn', animate);
         await wait(260);
         if (stop()) return;
       }
-      if (!lit.has(n)) light(n, h);
+      light(n);
       await wait(100);
       if (stop()) return;
     }
   },
 
-  /** Shortest way along the map's links from any lit file to this one, as pairs of files. The server
-      does not say which links it followed, so this shows how the files connect, not its exact steps. */
+  /** Shortest way along the map's links from any lit file to this one, as pairs of files. Search
+      does not follow links, so this shows how the files connect, not how they were found. */
   _path(lit, goal) {
     const from = new Map([...lit].filter(n => n !== goal).map(n => [n, null]));
     let edge = [...from.keys()];

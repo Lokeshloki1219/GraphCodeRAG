@@ -3,6 +3,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from graphcoderag.app import api
+from graphcoderag.retrieval.mix_retriever import LABELS
+from graphcoderag.storage import faiss_store
 from graphcoderag.storage.graph_store import GraphStore
 
 
@@ -72,3 +74,79 @@ def test_browsers_ask_for_newer_page_files():
     page = TestClient(api.app)
     for path in ("/", "/static/styles/graph.css"):
         assert page.get(path).headers["cache-control"] == "no-cache"
+
+
+def _load(folder, files):
+    """Load a repo with these files through the website's own code."""
+    folder.mkdir(exist_ok=True)
+    for name, code in files.items():
+        (folder / name).write_text(code, encoding="utf-8")
+    return api._ingest_and_create_workspace(api._get_wm(), str(folder))
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """An answer model that only counts the pieces of code it gets."""
+    from graphcoderag.generation.generator import LLMGenerator
+    monkeypatch.setattr(LLMGenerator, "__init__", lambda self: None)
+    monkeypatch.setattr(LLMGenerator, "generate", lambda self, question, results: f"{len(results)} pieces")
+    return LLMGenerator
+
+
+def test_an_answer_shows_every_piece_it_is_based_on_and_how_sure_the_search_is(sandbox, tmp_path, model):
+    assert _load(tmp_path / "big", {f"m{i}.py": f"def job{i}():\n    return {i}\n" for i in range(12)}) is None
+    answer = api._run_query("what does job3 do?", api._get_wm().get_active())
+    assert (answer["content"], len(answer["trace"]["sources"])) == ("10 pieces", 10)
+    assert {s["source"] for s in answer["trace"]["sources"]} == {"mix"}
+    assert answer["trace"]["label"] in LABELS.values()
+
+
+def test_a_small_project_gets_no_label(loaded, model):
+    assert api._run_query("total", loaded.get_active())["trace"]["label"] == ""
+
+
+def test_an_older_load_without_a_word_index_asks_to_load_again(loaded, model):
+    (api._store(loaded.get_active()).index_dir / "clues.sqlite").unlink()
+    answer = api._run_query("total", loaded.get_active())
+    assert answer["content"].startswith("Error: ") and "Load it again" in answer["content"] and answer["load_again"]
+
+
+def test_a_repo_can_be_loaded_again_while_an_answer_is_written(loaded, model, tmp_path, monkeypatch):
+    monkeypatch.setattr(model, "generate", lambda *_: str(_load(tmp_path / "shop", {})))
+    assert api._run_query("total", loaded.get_active())["content"] == "None"
+
+
+def test_two_loads_of_one_repo_do_not_mix(loaded, tmp_path):
+    from run_ingestion import _only_load
+    with _only_load(api._store(loaded.get_active()).index_dir):
+        assert "being loaded right now" in _load(tmp_path / "shop", {})
+
+
+def test_a_failed_load_leaves_no_older_word_index(loaded, tmp_path, monkeypatch):
+    clues = api._store(loaded.get_active()).index_dir / "clues.sqlite"
+    assert clues.exists()
+
+    def broken(*_):
+        raise RuntimeError("no memory")
+    monkeypatch.setattr(faiss_store.FaissVectorStore, "replace", broken)
+    assert "Unexpected error" in _load(tmp_path / "shop", {})
+    assert not clues.exists()
+
+
+def test_the_page_can_say_why_past_changes_are_not_used(loaded):
+    assert api.get_stats()["stats"]["past_note"].startswith("Search will not use past changes: ")
+
+
+def test_what_a_change_to_a_file_can_reach(sandbox, tmp_path):
+    assert _load(tmp_path / "chain", {
+        "a.py": "def one():\n    return 1\n",
+        "b.py": "from a import one\n\ndef two():\n    return one()\n",
+        "c.py": "from b import two\n\ndef three():\n    return two()\n",
+        "d.py": "def alone():\n    return 4\n"}) is None
+    assert api.get_impact("a.py") == {"files": [{"id": "b.py", "steps": 1}, {"id": "c.py", "steps": 2}]}
+    assert api.get_impact("c.py") == {"files": []}
+    with GraphStore(api._store(api._get_wm().get_active()).index_dir, create=True) as graph:
+        graph.clear()
+    with pytest.raises(api.HTTPException) as error:
+        api.get_impact("a.py")
+    assert error.value.status_code == 409

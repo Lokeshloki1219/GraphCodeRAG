@@ -79,7 +79,6 @@ def _open_graph(workspace):
 class ChatRequest(BaseModel):
     message: str
     workspace_id: Optional[str] = None
-    mode: str = "hybrid"          # "hybrid" | "vector" | "graph"
 
 class IngestRequest(BaseModel):
     repo_url: str
@@ -201,6 +200,24 @@ def get_map(file: str = ""):
             "links": [link for link in links if link["source"] in ids and link["target"] in ids]}
 
 
+@app.get("/api/impact")
+def get_impact(file: str):
+    """The files that a change to this one can reach, nearest first, up to 3 steps away."""
+    from graphcoderag.storage.graph_store import GraphNotLoaded
+    active = _get_wm().get_active()
+    if not active:
+        raise HTTPException(400, "No active workspace")
+    try:
+        with _open_graph(active) as graph:
+            places = graph.impact([n["id"] for n in graph.inside_file(file)[0] if n["type"] != "file"])
+    except GraphNotLoaded:
+        raise HTTPException(409, "This repository has no graph. Load it again.")
+    steps = {}
+    for place in places:  # nearest first
+        steps.setdefault(place["file_path"].replace("\\", "/"), place["distance"])
+    return {"files": [{"id": path, "steps": n} for path, n in steps.items()]}
+
+
 def _swebench_items() -> list:
     """The SWE-bench issues used in the evaluation, or [] when they are not there."""
     try:
@@ -236,9 +253,8 @@ def chat(req: ChatRequest):
     # Save user message
     wm.update_chat(active, {"role": "user", "content": msg})
 
-    # Run retrieval + generation with mode
-    resp = _run_query(msg, active, mode=req.mode)
-    
+    resp = _run_query(msg, active)
+
     # A known bug report: also say which files the developers changed
     for item in _swebench_items():
         # A browser changes line endings, so only the words are compared
@@ -383,30 +399,21 @@ def get_file_content(path: str = ""):
 #  PIPELINE FUNCTIONS
 # ═══════════════════════════════════════════════════════════════
 
-def _run_query(query: str, workspace, mode: str = "hybrid") -> dict:
-    """Run retrieval + LLM generation with specified mode."""
+def _run_query(query: str, workspace) -> dict:
+    """Find the code for a question by meaning, words and past changes, and let the model answer from it."""
     try:
-        from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
+        from graphcoderag.retrieval.mix_retriever import LABELS, MixRetriever
         from graphcoderag.generation.generator import LLMGenerator
+        from graphcoderag.storage.clue_store import CluesNotLoaded
 
-        store = _store(workspace)
-        if store.damaged:
-            return {"role": "assistant", "content": _DAMAGED, "trace": {}}
-        retriever = HybridRetriever(vector_store=store)
         try:
-            # Select retrieval mode
-            if mode == "vector":
-                results = retriever.retrieve_vector_only(query)
-            elif mode == "graph":
-                results = retriever.retrieve_graph_only(query)
-            else:  # hybrid (default)
-                results = retriever.retrieve(query)
-        finally:
-            retriever.close()
-
-        vector_only = sum(1 for r in results if r.source == "vector")
-        graph_only = sum(1 for r in results if r.source == "graph")
-        hybrid = sum(1 for r in results if r.source == "hybrid")
+            # Closed before the answer is written: Windows cannot load the repository again while its files are open
+            with MixRetriever(f"ws_{workspace.workspace_id}") as search:
+                if search.store.damaged:
+                    return {"role": "assistant", "content": f"Error: {_DAMAGED}", "trace": {}, "load_again": True}
+                results, sure = search.retrieve(query)
+        except CluesNotLoaded as e:
+            return {"role": "assistant", "content": f"Error: {e}", "trace": {}, "load_again": True}
 
         generator = LLMGenerator()
         answer = generator.generate(query, results)
@@ -414,15 +421,12 @@ def _run_query(query: str, workspace, mode: str = "hybrid") -> dict:
         return {
             "role": "assistant",
             "content": answer,
-            "mode": mode,
             "trace": {
-                "vector_count": vector_only,
-                "graph_count": graph_only + hybrid,
-                "merged_count": len(results),
+                "label": LABELS.get(sure, ""),
                 "sources": [
                     {"file": r.file_path.replace("\\", "/"), "name": r.name, "score": round(r.score, 3),
                      "source": r.source, "start": r.start_line, "end": r.end_line}
-                    for r in results[:7]
+                    for r in results
                 ],
             },
         }
@@ -461,21 +465,36 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
             return "Folder not found on this computer"
         branch = branch or "main"
 
+        from graphcoderag.ingestion.history import past_changes
         from graphcoderag.ingestion.pipeline import parse_repository
-        from graphcoderag.storage.faiss_store import FaissVectorStore
+        from graphcoderag.storage import faiss_store
+        from graphcoderag.storage.clue_store import InUse, clear_clues, write_clues
         from graphcoderag.storage.graph_store import GraphStore
+        from run_ingestion import _only_load
 
-        repo = parse_repository(str(_repo_path(repo_input, branch)))
+        path = str(_repo_path(repo_input, branch))
+        repo = parse_repository(path)
         for path, error in repo.failed:
             logger.warning(f"Skipped {path}: {error}")
         if not repo.chunks:
             return "No Python code found in this repository"
 
-        vs = FaissVectorStore(collection_name=f"ws_{_make_id(repo_input, branch)}")
-        with GraphStore(vs.index_dir, create=True) as graph:
-            graph.clear()  # first, so that a failed load never leaves an older graph behind
-            vs.replace(repo.chunks)
-            graph.replace(repo.chunks, repo.links, repo.counts)
+        # The same order as in run_ingestion.py
+        collection = f"ws_{_make_id(repo_input, branch)}"
+        folder = Path(faiss_store.FAISS_INDEX_DIR) / collection
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            with _only_load(folder), GraphStore(folder, create=True) as graph:
+                store = faiss_store.FaissVectorStore(collection)  # reads the older vectors, so not before the lock
+                # First, so that a failed load never leaves an older graph or word index behind
+                clear_clues(folder)
+                graph.clear()
+                store.replace(repo.chunks)
+                graph.replace(repo.chunks, repo.links, repo.counts)
+                commits, past_note = past_changes(path)
+                write_clues(folder, repo.chunks, commits)
+        except InUse as e:
+            return str(e)
 
         link_kinds = Counter(kind for _, _, kind, _ in repo.links)
         chunk_types = Counter(c.chunk_type for c in repo.chunks)
@@ -487,6 +506,7 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
             "classes": chunk_types.get("class", 0),
             "imports": link_kinds.get("IMPORTS", 0),
             "calls": link_kinds.get("CALLS", 0),
+            "past_note": past_note,
         })
         return None
 

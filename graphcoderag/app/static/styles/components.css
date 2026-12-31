@@ -31,10 +31,8 @@ button.pill:active, .btn:active, .icon-btn:active { transform: scale(.97); }
 .no-repo .seg-thumb { width: calc((100% - 8px) / 2); }
 .no-repo .seg:has(> :nth-child(3)[aria-selected=true]) { --i: 1; }
 
-/* How a piece of code was found: a dot by meaning, an open diamond through links, a full diamond both ways */
+/* A file that the last answer is based on */
 .mark { width: 11px; height: 11px; flex: none; border-radius: 50%; background: var(--red); }
-.mark.links, .mark.both { border-radius: 2px; transform: rotate(45deg) scale(.88); }
-.mark.links { background: var(--paper); box-shadow: inset 0 0 0 2.5px var(--red); }
 /* The colour of a folder on the map */
 .land { width: 12px; height: 12px; flex: none; border-radius: 3px; background: var(--land, var(--paper)); box-shadow: inset 0 0 0 1px var(--border); }
 

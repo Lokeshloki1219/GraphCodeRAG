@@ -17,6 +17,8 @@ const Chat = {
         CodeViewer.open({ file, name, start: Number(start) || undefined, end: Number(end) || undefined });
       } else if (button?.dataset.ask) {
         this.send(button.dataset.ask);
+      } else if (button?.matches('.load-again')) {
+        Loader.again();
       } else if (button?.matches('.show-route')) {
         Stage.show('map');
         Graph.route(button.closest('.turn-a').sources);
@@ -113,8 +115,7 @@ const Chat = {
     Graph.searching(true);
 
     let problem = '';
-    const mode = document.querySelector('[name=mode]:checked').value;
-    const data = await API.post('/chat', { message: text, mode }, m => { problem = m; });
+    const data = await API.post('/chat', { message: text }, m => { problem = m; });
     clearInterval(timer);
     waiting.remove();
 
@@ -145,18 +146,19 @@ const Chat = {
     el.sources = (trace.sources || []).map(s => ({ ...s, file: (s.file || '').replaceAll('\\', '/') }));
 
     const failed = content.match(/^(?:\[LLM Error\]|Error:)\s*([\s\S]*)/);
-    const body = failed ? this._problem(failed[1], el.sources.length, question) : `<div class="prose">${this._markdown(content)}</div>`;
+    const body = failed ? this._problem(failed[1], el.sources.length, question, resp.load_again) : `<div class="prose">${this._markdown(content)}</div>`;
     el.innerHTML = body + this._found(trace, el.sources) + (resp.fixed_files?.length ? this._fixed(resp.fixed_files, el.sources) : '');
     el.querySelectorAll('.prose > *').forEach((p, i) => p.style.setProperty('--i', i));
     $('chat-msgs').append(el);
     return el;
   },
 
-  _problem(message, hasSources, question) {
+  _problem(message, hasSources, question, loadAgain) {
     return `<div class="problem"><strong>${hasSources ? 'The code was found, but no answer was written' : 'No answer this time'}</strong>
       ${hasSources ? 'The language model did not reply. Check the model in Settings, then ask again.' : ''}
       <code>${escapeHTML(message)}</code>
-      ${question ? `<p><button class="link-btn" data-ask="${escapeHTML(question)}">Ask again</button></p>` : ''}</div>`;
+      ${loadAgain ? '<p><button class="link-btn load-again">Load again</button></p>'
+        : question ? `<p><button class="link-btn" data-ask="${escapeHTML(question)}">Ask again</button></p>` : ''}</div>`;
   },
 
   /** Markdown to clean HTML. Without the two libraries (no internet) it stays plain text. */
@@ -176,21 +178,16 @@ const Chat = {
     }).join('')}</ul></section>`;
   },
 
-  /** Which code the answer is based on, and how it was found */
+  /** Which code the answer is based on, and whether the search is sure about the first piece */
   _found(trace, sources) {
     if (!sources.length) return '';
-    const meaning = trace.vector_count || 0, links = trace.graph_count || 0, total = trace.merged_count || sources.length;
-    const how = { vector: ['', 'Found by meaning'], graph: ['links', 'Found through links'], hybrid: ['both', 'Found by meaning and through links'] };
+    const total = trace.merged_count || sources.length;  // answers of older versions saved only their best 7
     return `<section class="found">
       <div class="found-head"><h3>Based on ${total} piece${total > 1 ? 's' : ''} of code</h3><button class="link-btn show-route">Show on map</button></div>
-      <div class="found-key">${meaning ? `<span><i class="mark"></i>${meaning} found by meaning</span>` : ''}${links ? `<span><i class="mark links"></i>${links} found through links</span>` : ''}</div>
-      <ul class="sources">${sources.map((s, i) => {
-        const [mark, title] = how[s.source] || how.vector;
-        return `<li style="--i:${i}"><button class="source" data-file="${escapeHTML(s.file)}" data-name="${escapeHTML(s.name)}" data-start="${s.start || ''}" data-end="${s.end || ''}" title="${escapeHTML(s.file)}, score ${(s.score || 0).toFixed(2)}">
-          <i class="mark ${mark}" title="${title}"></i><span class="sr-only">${title}:</span>
+      ${trace.label ? `<p class="found-label">${escapeHTML(trace.label)}</p>` : ''}
+      <ul class="sources">${sources.map((s, i) => `<li style="--i:${i}"><button class="source" data-file="${escapeHTML(s.file)}" data-name="${escapeHTML(s.name)}" data-start="${s.start || ''}" data-end="${s.end || ''}" title="${escapeHTML(s.file)}">
           <span class="source-name">${escapeHTML(s.name === 'module_level' ? 'top of file' : s.name)}</span>
-          <span class="source-file"><i class="land" style="--land:${Graph.colour(s.file)}"></i><b>${escapeHTML(fileLabel(s.file))}</b>${s.start ? ` ${s.start}–${s.end}` : ''}</span></button></li>`;
-      }).join('')}</ul>
+          <span class="source-file"><i class="land" style="--land:${Graph.colour(s.file)}"></i><b>${escapeHTML(fileLabel(s.file))}</b>${s.start ? ` ${s.start}–${s.end}` : ''}</span></button></li>`).join('')}</ul>
       ${total > sources.length ? `<p class="hint">The ${sources.length} best matches of ${total}</p>` : ''}
     </section>`;
   },

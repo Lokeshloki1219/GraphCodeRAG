@@ -20,7 +20,7 @@
 
   function clearPanels() {
     AppState.map = { nodes: [], links: [], total: 0, graph: false };
-    Events.emit('route:changed', new Map());
+    Events.emit('route:changed', new Set());
     Events.emit('workspace:changed');
     Chat.setDemos([]);
     CodeViewer.clear();

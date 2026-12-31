@@ -53,12 +53,11 @@ const Files = {
     });
   },
 
-  /** Mark the files the last answer came from: `route` maps a path to meaning, links or both */
+  /** Mark the files the last answer came from: `route` holds their paths */
   _marks(route) {
     this._rows().forEach(f => {
       f.querySelector('.mark')?.remove();
-      const how = route.get(f.dataset.path);
-      if (how) f.insertAdjacentHTML('afterbegin', `<i class="mark ${how}"></i>`);
+      if (route.has(f.dataset.path)) f.insertAdjacentHTML('afterbegin', '<i class="mark"></i>');
     });
   },
 
@@ -66,6 +65,8 @@ const Files = {
     for (const [id, value] of [['funcs', stats.functions], ['classes', stats.classes], ['edges', stats.edges], ['chunks', stats.chunks]]) {
       this._count($(`stat-${id}`), value || 0);
     }
+    $('past-note').hidden = !stats.past_note;
+    $('past-note').querySelector('p').textContent = stats.past_note || '';
   },
 
   /** Roll a number from the one shown to the new one */

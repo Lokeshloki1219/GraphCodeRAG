@@ -42,8 +42,7 @@
 .found { margin-top: 28px; }
 .found-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .found h3 { font-size: 16px; line-height: 24px; }
-.found-key { display: flex; flex-wrap: wrap; gap: 0 20px; font-size: 14px; line-height: 24px; color: var(--ink-2); }
-.found-key span { display: flex; align-items: center; gap: 8px; }
+.found-label { font-size: 14px; line-height: 20px; color: var(--ink-2); margin-top: 4px; }
 .sources { list-style: none; margin: 8px -8px 0; }
 .source { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px; border-radius: var(--r-m); text-align: left; line-height: 20px; transition: background-color var(--quick); }
 .source:hover { background: var(--wash); }
@@ -63,20 +62,12 @@
 .composer:focus-within { border-color: var(--ink); }
 .composer textarea { display: block; width: 100%; border: 0; outline: 0; background: none; resize: none; padding: 10px 8px 12px; font-size: 16px; line-height: 24px; field-sizing: content; min-height: 46px; max-height: 200px; }
 .composer-row { display: flex; align-items: center; gap: 8px; }
-.modes { display: flex; border: 0; min-width: 0; }
-.modes label { height: 36px; padding: 0 10px; display: grid; place-items: center; font-size: 14px; color: var(--ink-2); cursor: pointer; border-radius: var(--r-m); white-space: nowrap; transition: background-color var(--quick), color var(--quick); }
-.modes label:hover { color: var(--ink); }
-.modes label:has(:checked) { background: var(--wash); color: var(--ink); font-weight: 600; }
-.modes label:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: 1px; }
-.modes input { position: absolute; opacity: 0; pointer-events: none; }
-.modes .short { display: none; }
 .composer-row .link-btn { margin-left: 4px; }
 .btn-send { margin-left: auto; }
-@media (max-width: 1439px) { .modes .long { display: none; } .modes .short { display: inline; } }
 @media (max-width: 1024px) {
   .chat-msgs { padding: 8px 20px 20px; }
   .welcome { margin: 0; }
   .welcome h2, .turn-q { font-size: 21px; line-height: 27px; }
   .welcome p { margin: 8px 0 16px; }
-  .modes label, .btn-send { height: 44px; }
+  .btn-send { height: 44px; }
 }
