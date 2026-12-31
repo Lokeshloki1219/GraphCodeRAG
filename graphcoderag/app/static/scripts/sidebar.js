@@ -1,67 +1,44 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — Sidebar (Activity Bar + Workspace Cards)
-   ═══════════════════════════════════════════════════════════ */
+/* The repository menu in the top bar */
 
-const Sidebar = {
+const Repos = {
   init() {
-    // Sidebar toggle
-    document.getElementById('btn-sb').addEventListener('click', () => {
-      document.getElementById('sidebar').classList.toggle('collapsed');
+    Events.on('workspaces:loaded', () => this.render());
+    $('repo-list').addEventListener('click', (e) => {
+      const row = e.target.closest('.repo-row');
+      if (!row) return;
+      if (e.target.closest('.repo-close')) return Events.emit('workspace:close', row.dataset.id);
+      $('repo-menu').hidePopover();
+      Events.emit('workspace:switch', row.dataset.id);
     });
-
-    // Listen for workspace updates
-    Events.on('workspaces:loaded', (workspaces) => this.render(workspaces));
-    Events.on('workspace:activated', (id) => this.setActive(id));
-  },
-
-  render(workspaces) {
-    const container = document.getElementById('sb-cards');
-    const active = workspaces.filter(w => w.status === 'active');
-    const history = workspaces.filter(w => w.status === 'history');
-
-    let html = '';
-
-    if (active.length > 0) {
-      html += active.map(w => this._cardHTML(w)).join('');
-    }
-
-    if (history.length > 0) {
-      html += '<div class="sb-section">Recent History</div>';
-      html += history.map(w => this._cardHTML(w)).join('');
-    }
-
-    container.innerHTML = html;
-
-    // Card click handlers
-    container.querySelectorAll('.sb-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const wsId = card.dataset.id;
-        Events.emit('workspace:switch', wsId);
-      });
+    $('repo-menu').addEventListener('beforetoggle', () => {
+      const left = $('repo-btn').getBoundingClientRect().left;
+      $('repo-menu').style.left = `${Math.max(8, Math.min(left, innerWidth - 348))}px`;
     });
   },
 
-  _cardHTML(w) {
-    const isActive = w.id === AppState.activeWorkspaceId;
-    const stats = w.stats || {};
+  render() {
+    const active = AppState.workspaces.find(w => w.id === AppState.activeWorkspaceId);
+    $('repo-name').textContent = active ? repoName(active.repo) : 'No repository';
+    $('branch-name').textContent = active ? active.branch || 'main' : '';
+    document.title = active ? `${repoName(active.repo)} - GraphCodeRAG` : 'GraphCodeRAG';
+
+    const open = AppState.workspaces.filter(w => w.status === 'active');
+    const closed = AppState.workspaces.filter(w => w.status !== 'active');
+    $('repo-list').innerHTML =
+      open.map(w => this._row(w, true)).join('') +
+      (closed.length ? `<h3>Closed</h3>${closed.map(w => this._row(w, false)).join('')}` : '') ||
+      '<p class="quiet">Nothing loaded yet</p>';
+  },
+
+  _row(w, open) {
+    const name = escapeHTML(repoName(w.repo)), on = w.id === AppState.activeWorkspaceId;
     return `
-      <div class="sb-card ${isActive ? 'active' : ''}" data-id="${w.id}">
-        <div class="sb-card-row">
-          <div class="sb-card-dot" style="background:${w.color || 'var(--purple)'}"></div>
-          <div class="sb-card-name">${escapeHTML(w.repo || w.repo_name)}</div>
-          <div class="sb-card-time">${w.last_active || ''}</div>
-        </div>
-        <div class="sb-card-meta">
-          <div class="sb-card-tag">${escapeHTML(w.branch || 'main')}</div>
-          <div class="sb-card-stats">${stats.chunks || 0} chunks · ${stats.edges || 0} edges</div>
-        </div>
-        ${w.last_query ? `<div class="sb-card-preview">Last: "${escapeHTML(w.last_query)}"</div>` : ''}
+      <div class="repo-row ${on ? 'active' : ''}" data-id="${escapeHTML(w.id)}">
+        <button class="repo-pick" ${on ? 'aria-current="true"' : ''} title="${escapeHTML(w.repo)}">
+          <strong>${name}</strong>
+          <small>${escapeHTML(w.branch || 'main')}, ${((w.stats || {}).files || 0).toLocaleString()} files, ${w.chat_count || 0} messages</small>
+        </button>
+        ${open ? `<button class="icon-btn repo-close" aria-label="Close ${name}" title="Close. It stays in this list."><svg class="icon"><use href="#i-close"/></svg></button>` : ''}
       </div>`;
-  },
-
-  setActive(id) {
-    document.querySelectorAll('.sb-card').forEach(c => {
-      c.classList.toggle('active', c.dataset.id === id);
-    });
   },
 };

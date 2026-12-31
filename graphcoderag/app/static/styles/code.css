@@ -1,33 +1,26 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — Code Viewer
-   ═══════════════════════════════════════════════════════════ */
+/* Code view */
 
-.code-pane{display:flex;flex-direction:column;flex:1;min-height:0}
+.code-body { flex: 1; overflow: auto; font: 400 13.5px/22px var(--mono); padding: 4px 0 40px; outline-offset: -2px; font-variant-ligatures: none; }
+.lines { width: max-content; min-width: 100%; }
+.cl { display: flex; padding-right: 24px; content-visibility: auto; contain-intrinsic-height: auto 22px; }
+.cl:hover { background: var(--stage-2); }
+.ln { width: 60px; padding-right: 20px; text-align: right; color: var(--text-3); user-select: none; flex: none; font-variant-numeric: tabular-nums; }
+.lc { white-space: pre; tab-size: 4; }
+.cl.hl { background: var(--stage-3); }
+.cl.hl .ln { color: var(--text); }
+.arrived .cl.hl { animation: arrive 900ms var(--ease); }
+@keyframes arrive { from { background: color-mix(in oklab, var(--links) 55%, var(--stage)); } }
 
-.code-header{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;background:rgba(255,255,255,.012);border-bottom:1px solid var(--border-1);font-size:11px}
-.code-header-left{display:flex;align-items:center;gap:8px}
-.cp-badge{padding:2px 8px;border-radius:4px;font-size:9px;font-weight:600;text-transform:uppercase}
-.cp-cls{background:var(--purple-dim);color:var(--purple)}
-.cp-func{background:var(--blue-dim);color:var(--blue)}
-.cp-mod{background:var(--green-dim);color:var(--green)}
-.cp-path{color:var(--text-3);font-family:var(--font-mono)}
-.cp-lines{color:var(--text-4);font-family:var(--font-mono);font-size:10px;background:rgba(255,255,255,.03);padding:1px 6px;border-radius:3px}
-.code-sel{font-size:10px;color:var(--text-4)}
+.kw { color: var(--code-keyword); }
+.st { color: var(--code-string); }
+.cm { color: var(--text-3); }
+.pr { color: var(--code-self); }
 
-.code-body{flex:1;overflow:auto;padding:6px 0;font-family:var(--font-mono);font-size:11.5px;line-height:1.7}
-.cl{display:flex;padding:0 14px}
-.cl:hover{background:rgba(255,255,255,.012)}
-.cl.hl{background:rgba(168,85,247,.05);border-left:2px solid var(--purple)}
-.ln{width:40px;text-align:right;padding-right:16px;color:var(--text-4);user-select:none;flex-shrink:0;opacity:.4}
-.lc{color:var(--text-1);white-space:pre}
+.empty { margin: auto; text-align: center; max-width: 340px; padding: 24px; color: var(--text-2); font-family: var(--font); font-size: 15px; line-height: 22px; }
+.empty h3 { font-size: 18px; line-height: 26px; color: var(--text); margin-bottom: 4px; }
+.code-body:has(> .empty) { display: flex; }
 
-/* Syntax highlighting tokens */
-.kw{color:var(--purple)}
-.fn{color:var(--blue)}
-.st{color:var(--amber)}
-.cm{color:var(--text-4);font-style:italic}
-.pr{color:#f472b6}
-.op{color:var(--text-4)}
-
-/* Empty state */
-.code-empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-4);font-size:11px}
+/* Loading shape: lines of code */
+.bones { padding: 12px 24px 0 60px; display: grid; gap: 12px; }
+.bones i { height: 10px; border-radius: 5px; background: var(--hover); width: var(--w, 60%); animation: breathe 1.4s ease-in-out infinite alternate; }
+@keyframes breathe { from { opacity: .5; } }

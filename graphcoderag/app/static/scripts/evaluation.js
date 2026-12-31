@@ -1,127 +1,52 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — Evaluation Panel (Real Metrics)
-   Renders retrieval metrics + generation quality from actual runs
-   ═══════════════════════════════════════════════════════════ */
+/* Evaluation: how high each method ranks the right file, from the saved test results */
 
 const Evaluation = {
-  data: null,
-
   init() {
-    document.getElementById('ab-eval').addEventListener('click', () => this.open());
-    document.getElementById('eval-close').addEventListener('click', () => this.close());
-    document.getElementById('eval-overlay').addEventListener('click', (e) => {
-      if (e.target === document.getElementById('eval-overlay')) this.close();
-    });
-
-    // Ingest button opens modal
-    document.getElementById('ab-ingest').addEventListener('click', () => {
-      document.getElementById('modal').classList.add('show');
-    });
+    Events.on('stage:shown', (view) => { if (view === 'evaluation') this.show(); });
+    if (Stage.current === 'evaluation') this.show();  // opened from a link
   },
 
-  async open() {
-    const overlay = document.getElementById('eval-overlay');
-    overlay.style.display = 'flex';
-    if (!this.data) {
-      this.data = await API.get('/evaluation');
+  async show() {
+    const body = $('eval-body');
+    if (!this._data) {
+      body.innerHTML = `<div class="bones" style="padding:0">${[30, 60, 90, 90, 90].map(w => `<i style="--w:${w}%"></i>`).join('')}</div>`;
+      let problem = '';
+      this._data = await API.get('/evaluation', m => { problem = m; });
+      if (!this._data) {
+        body.innerHTML = `<div class="empty"><h3>The results cannot be read</h3><p>${escapeHTML(problem)}</p></div>`;
+        return;
+      }
     }
-    if (this.data) this.render(this.data);
-  },
-
-  close() {
-    document.getElementById('eval-overlay').style.display = 'none';
-  },
-
-  render(d) {
-    const body = document.getElementById('eval-body');
-
-    if (!d || !d.methods || d.methods.length === 0) {
-      body.innerHTML = '<div class="code-empty">No evaluation data available yet. Run the evaluation script to populate results.</div>';
+    const { study, per_repo: repos } = this._data;
+    if (!repos.length) {
+      body.innerHTML = `<div class="empty"><h3>No results yet</h3><p>Run <code>swebench_runner_v2.py</code> and open this page again.</p></div>`;
       return;
     }
-
-    // --- Method legend (only 2 methods now) ---
-    const legendHTML = d.methods.map(m => `
-      <div class="ev-method">
-        <div class="ev-dot" style="background:${m.color}"></div>
-        <div><strong>${m.name}</strong><br><span style="opacity:.6;font-size:12px">${m.description}</span></div>
-      </div>`).join('');
-
-    // --- Retrieval bar charts ---
-    const metricsHTML = Object.entries(d.metrics).map(([key, m]) => {
-      const vals = m.values;
-      const entries = Object.entries(vals);
-      const maxVal = Math.max(...entries.map(e => e[1]));
-      const colorMap = { graphcoderag: '#a855f7', standard_rag: '#60a5fa' };
-      const labelMap = { graphcoderag: 'GraphCodeRAG', standard_rag: 'Standard RAG' };
-
-      const barsHTML = entries.map(([mk, val]) => {
-        const pct = maxVal > 0 ? (val / maxVal * 100).toFixed(0) : 0;
-        const isWinner = val === maxVal;
-        const color = colorMap[mk] || '#888';
-        return `
-          <div class="ev-bar-row">
-            <span class="ev-bar-label">${labelMap[mk] || mk}</span>
-            <div class="ev-bar-track">
-              <div class="ev-bar-fill${isWinner ? ' winner' : ''}" style="width:${pct}%;background:${color}"></div>
-            </div>
-            <span class="ev-bar-val${isWinner ? ' winner' : ''}">${val.toFixed(3)}</span>
-          </div>`;
-      }).join('');
-
-      const repoTag = m.repo ? ` <span style="opacity:.4;font-size:10px">(${m.repo})</span>` : '';
-      return `
-        <div class="ev-metric">
-          <div class="ev-metric-title">${m.label}${repoTag}</div>
-          <div class="ev-metric-desc">${m.description}</div>
-          ${barsHTML}
-        </div>`;
-    }).join('');
-
-    // --- Per-repo breakdown ---
-    const repoHTML = d.per_repo.map(r => {
-      const gMrr = r.graphcoderag_mrr || 0;
-      const sMrr = r.standard_mrr || 0;
-      const maxMrr = Math.max(gMrr, sMrr, 0.01);
-      const gPct = (gMrr / maxMrr * 100).toFixed(0);
-      const sPct = (sMrr / maxMrr * 100).toFixed(0);
-      const delta = r.delta_mrr || '';
-      return `
-        <div class="ev-repo">
-          <div class="ev-repo-name">${r.repo} <span style="opacity:.5">(${r.instances} instances)</span> <span style="font-size:11px;color:${delta.startsWith('+') ? 'var(--green)' : 'var(--coral)'};font-weight:600">${delta}</span></div>
-          <div class="ev-mini-bars">
-            <div class="ev-mini-bar" style="width:${gPct}%;background:#a855f7" title="GraphCodeRAG MRR: ${gMrr.toFixed(3)}"></div>
-            <div class="ev-mini-bar" style="width:${sPct}%;background:#60a5fa" title="Standard RAG MRR: ${sMrr.toFixed(3)}"></div>
-          </div>
-          <div class="ev-repo-finding">${r.finding}</div>
-        </div>`;
-    }).join('');
-
-    // --- Key findings ---
-    const findingsHTML = d.key_findings.map(f => `<li>${f}</li>`).join('');
-
+    const pct = (v) => `${(v * 100).toFixed(2)}%`;
     body.innerHTML = `
-      <div class="ev-study">
-        <div class="ev-study-title">${d.study.title}</div>
-        <div class="ev-study-meta">${d.study.instances} instances across ${d.study.repositories.join(', ')}</div>
+      <h2>Does it find the right file?</h2>
+      <p class="eval-lead">Both methods searched for the code behind ${study.instances} real bug reports. A score of 1 means the file that needed the fix always came first. Second place counts as 0.5, and not in the first five as 0.</p>
+      <div class="eval-wrap">
+        <div class="eval-key"><span><i class="eval-dot"></i>Standard RAG</span><span><i class="eval-dot ours"></i>GraphCodeRAG</span></div>
+        ${repos.map((r, i) => {
+          const a = r.standard_mrr, b = r.graphcoderag_mrr, low = Math.min(a, b), high = Math.max(a, b);
+          return `<div class="eval-row" style="--row:${i}">
+            <div><strong>${escapeHTML(r.repo)}</strong><small>${r.instances} reports</small></div>
+            <div class="eval-track" role="img" aria-label="Standard RAG ${a.toFixed(2)}, GraphCodeRAG ${b.toFixed(2)}">
+              <i class="eval-line" style="left:${pct(low)};width:${pct(high - low)};--from:${a <= b ? '0%' : '100%'}"></i>
+              <i class="eval-dot" style="left:${pct(a)}"></i><i class="eval-dot ours" style="left:${pct(b)}"></i>
+              <span class="eval-value ${a <= b ? 'before' : 'after'}" style="left:${pct(a)}">${a.toFixed(2)}</span>
+              <span class="eval-value ours ${a <= b ? 'after' : 'before'}" style="left:${pct(b)}">${b.toFixed(2)}</span>
+            </div>
+            <span class="eval-change">${b >= a ? '+' : '−'}${Math.abs(b - a).toFixed(2)}</span>
+          </div>`;
+        }).join('')}
+        <div class="eval-axis" aria-hidden="true"><span>0</span><span>0.25</span><span>0.5</span><span>0.75</span><span>1</span></div>
       </div>
-
-      <div class="ev-legend">${legendHTML}</div>
-
-      <div class="ev-section">
-        <h3>Retrieval Metrics</h3>
-        ${metricsHTML}
-      </div>
-
-      <div class="ev-section">
-        <h3>Per-Repository Breakdown (MRR@5)</h3>
-        ${repoHTML}
-      </div>
-
-      <div class="ev-section">
-        <h3>Key Findings</h3>
-        <ul class="ev-findings">${findingsHTML}</ul>
-      </div>
-    `;
+      <ul class="eval-notes">
+        <li>The score is the mean reciprocal rank over the first five results (MRR@5).</li>
+        <li>Standard RAG cuts files every so many characters. GraphCodeRAG cuts them at functions and classes.</li>
+        <li>${escapeHTML(study.title.replace('Retrieval Evaluation -- ', 'Results file: '))}</li>
+      </ul>`;
   },
 };

@@ -31,6 +31,7 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS link_dst ON link(dst, kind)",
     "CREATE TABLE IF NOT EXISTS info (key TEXT PRIMARY KEY, value INTEGER)",
 )
+_PATH = "replace({}.file_path, '\\', '/')"  # paths are saved the way Windows writes them
 
 
 class GraphNotLoaded(RuntimeError):
@@ -195,15 +196,30 @@ class GraphStore:
             GROUP BY n.chunk_id ORDER BY distance, n.file_path, n.start_line""",
             [*ids, *ids, depth, *kinds])
 
-    def sample(self, limit: int = 80) -> List[Dict[str, Any]]:
-        """Some links between two known nodes, for drawing the graph."""
-        links = self._rows(
-            "SELECT src, dst, kind FROM link JOIN node a ON a.chunk_id = src "
-            "JOIN node b ON b.chunk_id = dst LIMIT ?", [limit])
-        ids = list({i for link in links for i in (link["src"], link["dst"])})
-        nodes = {n["chunk_id"]: n for n in self._rows(
-            f"SELECT * FROM node WHERE chunk_id IN ({_marks(ids)})", ids)}
-        return [{"a": nodes[link["src"]], "b": nodes[link["dst"]], "kind": link["kind"]} for link in links]
+    def file_map(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Every file, and how many links of each kind run from one file to another."""
+        files = self._rows(
+            f"SELECT {_PATH.format('n')} AS id, 'file' AS type, count(*) AS pieces FROM node n GROUP BY 1", ())
+        links = self._rows(f"""
+            SELECT {_PATH.format('a')} AS source, {_PATH.format('b')} AS target, l.kind AS kind, count(*) AS n
+            FROM link l JOIN node a ON a.chunk_id = l.src JOIN node b ON b.chunk_id = l.dst
+            WHERE a.file_path != b.file_path GROUP BY 1, 2, 3""", ())
+        return files, links
+
+    def inside_file(self, path: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """The functions and classes of one file. Whatever they link to elsewhere is shown as its file."""
+        nodes = self._rows(f"""
+            SELECT chunk_id AS id, name, chunk_type AS type, start_line, end_line
+            FROM node n WHERE {_PATH.format('n')} = ?""", [path])
+        links = self._rows(f"""
+            SELECT CASE WHEN a.path = ?1 THEN l.src ELSE a.path END AS source,
+                   CASE WHEN b.path = ?1 THEN l.dst ELSE b.path END AS target, l.kind AS kind, count(*) AS n
+            FROM link l JOIN (SELECT chunk_id, {_PATH.format('n')} AS path FROM node n) a ON a.chunk_id = l.src
+                        JOIN (SELECT chunk_id, {_PATH.format('n')} AS path FROM node n) b ON b.chunk_id = l.dst
+            WHERE ?1 IN (a.path, b.path) AND l.src != l.dst GROUP BY 1, 2, 3""", [path])
+        own = {n["id"] for n in nodes}
+        others = {end for link in links for end in (link["source"], link["target"])} - own
+        return nodes + [{"id": other, "type": "file"} for other in sorted(others)], links
 
     def get_graph_stats(self) -> Dict[str, Any]:
         """Node and link counts by type, and the counts saved when the repo was loaded."""

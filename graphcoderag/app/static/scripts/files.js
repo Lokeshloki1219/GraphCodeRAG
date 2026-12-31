@@ -1,56 +1,81 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — File Explorer
-   ═══════════════════════════════════════════════════════════ */
+/* The file list and the counts above it */
 
 const Files = {
   init() {
-    // Search filtering
-    document.getElementById('fsearch').addEventListener('input', function () {
-      const q = this.value.toLowerCase();
-      document.querySelectorAll('.file-item').forEach(f => {
-        const name = f.querySelector('.file-name').textContent.toLowerCase();
-        f.style.display = name.includes(q) ? 'flex' : 'none';
-      });
+    $('fsearch').addEventListener('input', () => this._filter());
+    const list = $('flist');
+    list.addEventListener('click', (e) => {
+      const row = e.target.closest('.file');
+      if (!row) return;
+      Stage.pane('stage');  // first, so that the map has its size
+      // On the map a file is pointed out; anywhere else it is opened
+      if (Stage.current === 'map' && AppState.map.nodes.length) Graph.find(row.dataset.path);
+      else CodeViewer.open({ file: row.dataset.path });
+      if (innerWidth <= 1180) Stage.toggleFiles(false);
     });
+    list.addEventListener('pointerover', (e) => Graph.point(e.target.closest('.file')?.dataset.path));
+    list.addEventListener('pointerleave', () => Graph.point(null));
 
-    Events.on('files:loaded', (files) => this.render(files));
+    Events.on('map:loaded', () => this.render());
     Events.on('stats:loaded', (stats) => this.updateStats(stats));
+    Events.on('file:current', (path) => this.setCurrent(path));
+    Events.on('route:changed', (route) => this._marks(route));
   },
 
-  render(files) {
-    const list = document.getElementById('flist');
-    document.getElementById('file-count').textContent = files.length;
+  render() {
+    const { nodes, total } = AppState.map;
+    const files = [...nodes].sort((a, b) => b.pieces - a.pieces || a.id.localeCompare(b.id));
+    $('file-count').textContent = files.length < total ? `${files.length} of ${total.toLocaleString()}` : total || '';
+    $('flist').innerHTML = files.map(f => {
+      const folder = f.id.split('/').slice(0, -1).pop();
+      return `
+      <button class="file" data-path="${escapeHTML(f.id)}" title="${escapeHTML(f.id)}, ${f.pieces} chunks">
+        <span class="file-name">${escapeHTML(f.id.split('/').pop())}${folder ? ` <small>${escapeHTML(folder)}</small>` : ''}</span>
+        <span class="file-pieces">${f.pieces}</span>
+      </button>`;
+    }).join('') || '<p class="quiet">No files yet</p>';
+    this._filter();
+  },
 
-    list.innerHTML = files.map((f, i) => `
-      <div class="file-item ${i === 0 ? 'active' : ''}" data-path="${escapeHTML(f.path)}" data-name="${escapeHTML(f.name)}">
-        <span class="file-icon">&#128196;</span>
-        <span class="file-name">${escapeHTML(f.name)}</span>
-        <span class="file-badge">${f.chunks}</span>
-      </div>`).join('');
+  _filter() {
+    const q = $('fsearch').value.trim().toLowerCase();
+    document.querySelectorAll('.file').forEach(f => { f.hidden = !f.dataset.path.toLowerCase().includes(q); });
+  },
 
-    // Click handlers
-    list.querySelectorAll('.file-item').forEach(item => {
-      item.addEventListener('click', function () {
-        list.querySelectorAll('.file-item').forEach(x => x.classList.remove('active'));
-        this.classList.add('active');
-        const filePath = this.dataset.path;
-        const fileName = this.dataset.name;
-        AppState.selectedFile = filePath;
-        Events.emit('file:selected', { path: filePath, name: fileName });
-      });
+  setCurrent(path) {
+    document.querySelectorAll('.file').forEach(f => {
+      const on = f.dataset.path === path;
+      f.classList.toggle('active', on);
+      if (on) f.scrollIntoView({ block: 'nearest' });
     });
+  },
 
-    // Select first file by default
-    if (files.length > 0) {
-      AppState.selectedFile = files[0].path;
-      Events.emit('file:selected', { path: files[0].path, name: files[0].name });
-    }
+  /** Mark the files the last answer came from: `route` maps a path to meaning, links or both */
+  _marks(route) {
+    document.querySelectorAll('.file').forEach(f => {
+      f.querySelector('.mark')?.remove();
+      const how = route.get(f.dataset.path);
+      if (how) f.insertAdjacentHTML('afterbegin', `<i class="mark ${how}"></i>`);
+    });
   },
 
   updateStats(stats) {
-    document.getElementById('stat-chunks').textContent = (stats.chunks || 0).toLocaleString();
-    document.getElementById('stat-funcs').textContent = (stats.functions || 0).toLocaleString();
-    document.getElementById('stat-edges').textContent = (stats.edges || 0).toLocaleString();
-    document.getElementById('stat-classes').textContent = (stats.classes || 0).toLocaleString();
+    for (const [id, value] of [['funcs', stats.functions], ['classes', stats.classes], ['edges', stats.edges], ['chunks', stats.chunks]]) {
+      this._count($(`stat-${id}`), value || 0);
+    }
+  },
+
+  /** Roll a number from the one shown to the new one */
+  _count(el, to) {
+    const from = Number(el.dataset.value || 0), start = performance.now(), run = el.run = {};
+    el.dataset.value = to;
+    const step = (now) => {
+      if (el.run !== run) return;
+      const t = calm() ? 1 : Math.min(1, Math.max(0, now - start) / 600);
+      el.textContent = Math.round(from + (to - from) * (1 - (1 - t) ** 3)).toLocaleString();
+      if (t < 1) requestAnimationFrame(step);
+    };
+    step(start);
+    setTimeout(() => { if (el.run === run) el.textContent = to.toLocaleString(); }, 700);  // hidden tabs draw no frames
   },
 };

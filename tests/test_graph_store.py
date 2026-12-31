@@ -96,12 +96,6 @@ def test_find_matches_whole_path_parts_with_either_slash(tmp_path):
         assert [r["chunk_id"] for r in store.find("echo", file="pkg/utils.py")] == ["a"]
 
 
-def test_sample_returns_links_between_known_nodes(small):
-    assert {(s["a"]["name"], s["kind"], s["b"]["name"]) for s in small.sample()} == {
-        ("A", "CONTAINS", "A.save"), ("go", "CALLS", "A.save"), ("top", "CALLS", "go")}
-    assert len(small.sample(limit=1)) == 1
-
-
 def test_stats_keep_their_names(small):
     assert small.get_graph_stats() == {
         "nodes_Function": 4, "nodes_Class": 1, "nodes_Module": 2, "nodes_ExternalModule": 1,
@@ -183,3 +177,17 @@ def test_reading_while_the_repo_is_loaded_again(folder, small):
         assert small.find("go") == []
         writer.replace([_node("fresh")], [], COUNTS)
     assert names(small.find("fresh")) == {"fresh"}
+
+
+def test_the_map_joins_links_by_file_and_opens_one_file(tmp_path):
+    chunks = [_node("a", file_path="pkg\\a.py"), _node("b", file_path="pkg\\a.py"), _node("c", file_path="pkg\\c.py")]
+    links = [("a", "b", "CALLS", 1), ("a", "c", "CALLS", 2), ("b", "c", "CALLS", 3), ("a", "outside:os:os", "IMPORTS", 1)]
+    _load(tmp_path, chunks, links)
+    with GraphStore(tmp_path) as store:
+        files, between = store.file_map()
+        assert {f["id"]: f["pieces"] for f in files} == {"pkg/a.py": 2, "pkg/c.py": 1}
+        assert between == [{"source": "pkg/a.py", "target": "pkg/c.py", "kind": "CALLS", "n": 2}]
+
+        nodes, inside = store.inside_file("pkg/a.py")
+        assert {n["id"]: n["type"] for n in nodes} == {"a": "function", "b": "function", "pkg/c.py": "file"}
+        assert {(link["source"], link["target"]) for link in inside} == {("a", "b"), ("a", "pkg/c.py"), ("b", "pkg/c.py")}

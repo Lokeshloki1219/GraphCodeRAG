@@ -80,7 +80,6 @@ class ChatRequest(BaseModel):
     message: str
     workspace_id: Optional[str] = None
     mode: str = "hybrid"          # "hybrid" | "vector" | "graph"
-    context_files: list = []
 
 class IngestRequest(BaseModel):
     repo_url: str
@@ -171,16 +170,35 @@ def get_stats():
     }
 
 
-@app.get("/api/graph")
-def get_graph():
-    active = _get_wm().get_active()
-    return _load_graph_data(active) if active else {"nodes": [], "edges": []}
+MAP_NODES = 150  # more than this cannot be read on a screen
 
 
-@app.get("/api/files")
-def get_files():
+@app.get("/api/map")
+def get_map(file: str = ""):
+    """The repository file by file, or with `file` the functions and classes inside that file."""
+    from graphcoderag.storage.graph_store import GraphNotLoaded
     active = _get_wm().get_active()
-    return {"files": _load_file_list(active) if active else []}
+    if not active:
+        return {"nodes": [], "links": [], "total": 0, "graph": False}
+    try:
+        with _open_graph(active) as graph:
+            nodes, links = graph.inside_file(file) if file else graph.file_map()
+    except GraphNotLoaded:  # an older load: its files are known, their links are not
+        if file:
+            raise HTTPException(409, "This repository has no graph. Load it again.")
+        pieces = Counter(m["file_path"].replace("\\", "/")
+                         for m in _store(active).metadata.values() if not m.get("is_child"))
+        nodes = [{"id": path, "type": "file", "pieces": n} for path, n in pieces.most_common(MAP_NODES)]
+        return {"nodes": nodes, "links": [], "total": len(pieces), "graph": False}
+
+    degree = Counter()
+    for link in links:
+        degree[link["source"]] += link["n"]
+        degree[link["target"]] += link["n"]
+    shown = sorted(nodes, key=lambda n: (-degree[n["id"]], n["id"]))[:MAP_NODES]
+    ids = {n["id"] for n in shown}
+    return {"nodes": shown, "total": len(nodes), "graph": True,
+            "links": [link for link in links if link["source"] in ids and link["target"] in ids]}
 
 
 def _swebench_items() -> list:
@@ -221,10 +239,11 @@ def chat(req: ChatRequest):
     # Run retrieval + generation with mode
     resp = _run_query(msg, active, mode=req.mode)
     
-    # Check for Ground Truth match
+    # A known bug report: also say which files the developers changed
     for item in _swebench_items():
-        if msg == item.get("problem_statement", "").strip():
-            resp["ground_truth"] = item.get("patch", "")
+        # A browser changes line endings, so only the words are compared
+        if msg.split() == item.get("problem_statement", "").split():
+            resp["fixed_files"] = item.get("relevant_files", [])
             break
 
     wm.update_chat(active, resp)
@@ -401,7 +420,8 @@ def _run_query(query: str, workspace, mode: str = "hybrid") -> dict:
                 "graph_count": graph_only + hybrid,
                 "merged_count": len(results),
                 "sources": [
-                    {"file": r.file_path.replace("\\", "/"), "name": r.name, "score": round(r.score, 3), "source": r.source}
+                    {"file": r.file_path.replace("\\", "/"), "name": r.name, "score": round(r.score, 3),
+                     "source": r.source, "start": r.start_line, "end": r.end_line}
                     for r in results[:7]
                 ],
             },
@@ -481,43 +501,6 @@ def _ingest_and_create_workspace(wm: WorkspaceManager, repo_input: str, branch: 
 # ═══════════════════════════════════════════════════════════════
 #  DATA LOADERS
 # ═══════════════════════════════════════════════════════════════
-
-def _load_graph_data(workspace):
-    """Up to 80 links of the workspace's graph."""
-    try:
-        with _open_graph(workspace) as graph:
-            links = graph.sample(80)
-        nodes, edges = {}, []
-        for link in links:
-            for n in (link["a"], link["b"]):
-                if n["name"] in nodes:
-                    continue
-                label = n["chunk_type"].title()
-                file = n["file_path"].replace("\\", "/").split("/")[-1]
-                display = n["name"].split(".")[-1]
-                # Add context to short names
-                if len(display) <= 3 and file:
-                    display = f"{file.replace('.py', '')}.{display}"
-                elif label == "Function":
-                    display += "()"
-                nodes[n["name"]] = {
-                    "name": n["name"], "label": label, "file": file,
-                    "display": display, "parent": n["parent_class"],
-                }
-            edges.append({"source": link["a"]["name"], "target": link["b"]["name"], "type": link["kind"]})
-        return {"nodes": list(nodes.values()), "edges": edges}
-    except Exception as e:
-        logger.error(f"Graph load failed: {e}")
-        return {"nodes": [], "edges": []}
-
-
-def _load_file_list(workspace):
-    """The 30 files with the most chunks."""
-    counts = Counter(m["file_path"].replace("\\", "/")
-                     for m in _store(workspace).metadata.values() if not m.get("is_child"))
-    return [{"name": "/".join(path.split("/")[-2:]), "path": path, "chunks": n}
-            for path, n in counts.most_common(30)]
-
 
 def _has_graph(workspace) -> bool:
     from graphcoderag.storage.graph_store import GraphNotLoaded

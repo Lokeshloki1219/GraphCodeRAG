@@ -1,93 +1,80 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — Code Viewer (Phase 5: wired to backend)
-   ═══════════════════════════════════════════════════════════ */
+/* The code view: a whole file, with the asked lines marked */
 
 const CodeViewer = {
-  init() {
-    Events.on('node:selected', (node) => this.loadNodeCode(node));
-    Events.on('file:selected', (file) => this.loadFileCode(file));
-    Events.on('code:load', (data) => this.loadCodeSlice(data));
-    Events.on('code:show', (data) => this.render(data));
-  },
+  _last: 0,
 
-  /** Load code for a graph node from the backend API */
-  async loadNodeCode(node) {
-    // Try real API
-    const data = await API.get(`/graph/node/${encodeURIComponent(node.id)}`);
-    if (data && data.source_code) {
-      const lines = data.source_code.split('\n').map((line, i) => ({
-        num: (data.line_start || 1) + i,
-        code: this._highlightPython(line),
-        hl: false,
-      }));
-      this.render({
-        file: data.file || '',
-        entity_name: data.entity_name,
-        entity_type: data.entity_type || 'function',
-        line_start: data.line_start || 1,
-        line_end: data.line_end || lines.length,
-        source_lines: lines,
-      });
+  /**
+   * Show a file. `start` and `end` mark lines, `name` is a function or class to fall back to
+   * when the file itself is gone, and `from` is the point on the map the view opens from.
+   */
+  async open({ file, start, end, name }, from) {
+    const request = ++this._last;
+    Stage.show('code', from);
+    Stage.setTitle('code', this._title(file));
+    $('code-body').innerHTML =
+      `<div class="bones">${[40, 62, 55, 0, 70, 48, 66, 30, 0, 58, 74, 45].map(w => `<i style="--w:${w}%"></i>`).join('')}</div>`;
+
+    let problem = '';
+    const data = await API.get(`/file-content?path=${encodeURIComponent(file)}`, m => { problem = m; });
+    if (request !== this._last) return;
+    if (data) {
+      this._render(data.content, 1, start, end);
     } else {
-      // Minimal fallback
-      this.render({
-        file: node.file ? `${node.file}` : '',
-        entity_name: node.id,
-        entity_type: node.type || 'function',
-        line_start: 1, line_end: 1,
-        source_lines: [{num:1, code: `<span class="cm"># Code for ${escapeHTML(node.id)} (connect backend for full source)</span>`, hl: false}],
-      });
+      // The folder may have moved since the repository was loaded. The index still has the piece itself.
+      const piece = name && await API.get(`/graph/node/${encodeURIComponent(name)}`, () => {});
+      if (request !== this._last) return;
+      if (piece?.source_code) this._render(piece.source_code, piece.line_start || 1);
+      else this._empty('This file cannot be shown', `${problem}. It may have moved since the repository was loaded.`);
     }
+    Events.emit('file:current', file);
   },
 
-  /** Load full file code from the backend API */
-  async loadFileCode(fileInfo) {
-    const data = await API.get(`/file-content?path=${encodeURIComponent(fileInfo.path)}`);
-    if (data && data.content) {
-      const lines = data.content.split('\n').map((line, i) => ({
-        num: i + 1,
-        code: this._highlightPython(line),
-        hl: false,
-      }));
-      this.render({
-        file: fileInfo.path,
-        entity_name: fileInfo.name,
-        entity_type: 'module',
-        line_start: 1,
-        line_end: lines.length,
-        source_lines: lines,
-      });
-    } else {
-      this.render({
-        file: fileInfo.path,
-        entity_name: fileInfo.name,
-        entity_type: 'module',
-        line_start: 1, line_end: 1,
-        source_lines: [{num:1, code: `<span class="cm"># Could not load file: ${escapeHTML(fileInfo.path)}</span>`, hl: false}],
-      });
-    }
+  clear() {
+    this._last++;
+    Stage.setTitle('code', '');
+    this._empty('No file open', 'Pick a file on the left, or a circle on the map.');
+    Events.emit('file:current', null);
   },
 
-  /** Load a specific slice of code (e.g., from search results) */
-  async loadCodeSlice(data) {
-    const fileData = await API.get(`/file-content?path=${encodeURIComponent(data.file)}`);
-    if (fileData && fileData.content) {
-      const lines = fileData.content.split('\n').map((line, i) => ({
-        num: i + 1,
-        code: this._highlightPython(line),
-        hl: (i + 1 >= data.line_start && i + 1 <= data.line_end)
-      }));
-      this.render({
-        file: data.file,
-        entity_name: `Search Match: L${data.line_start}-${data.line_end}`,
-        entity_type: 'function',
-        line_start: 1,
-        line_end: lines.length,
-        source_lines: lines,
-      });
-      // Give DOM time to render before scrolling
-      setTimeout(() => this.scrollToLine(data.line_start), 150);
-    }
+  _title(file) {
+    return `<span class="path" title="${escapeHTML(file)}">${escapeHTML(file)}</span>
+      <button class="link-btn" data-find="${escapeHTML(file)}">Find on map</button>`;
+  },
+
+  _empty(title, text) {
+    $('code-body').innerHTML = `<div class="empty"><h3>${escapeHTML(title)}</h3><p>${escapeHTML(text)}</p></div>`;
+  },
+
+  _render(source, first, start, end) {
+    const body = $('code-body');
+    body.innerHTML = `<div class="lines arrived">${this._highlight(source).map((html, i) => {
+      const n = first + i;
+      return `<div class="cl${n >= start && n <= end ? ' hl' : ''}"><span class="ln">${n}</span><span class="lc">${html}</span></div>`;
+    }).join('')}</div>`;
+    const target = body.querySelector('.hl');
+    if (target) target.scrollIntoView({ block: end - start > 20 ? 'start' : 'center' });
+    else body.scrollTop = 0;
+  },
+
+  /** Whole source to one HTML string per line. Texts in triple quotes can run over many lines. */
+  _highlight(source) {
+    const token = /#.*|"""(?:.*?)"""|'''(?:.*?)'''|"""|'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
+    const text = t => t && `<span class="st">${escapeHTML(t)}</span>`;
+    let quote = null;
+    return source.split(/\r?\n/).map(line => {
+      let html = '';
+      if (quote) {
+        const close = line.indexOf(quote);
+        if (close < 0) return text(line);
+        html = text(line.slice(0, close + 3));
+        line = line.slice(close + 3);
+        quote = null;
+      }
+      const open = [...line.matchAll(token)].find(m => m[0] === '"""' || m[0] === "'''");
+      if (!open) return html + this._highlightPython(line);
+      quote = open[0];
+      return html + this._highlightPython(line.slice(0, open.index)) + text(line.slice(open.index));
+    });
   },
 
   /** Simple Python syntax highlighter. One pass, so it never re-reads its own HTML. */
@@ -101,46 +88,5 @@ const CodeViewer = {
       last = m.index + m[0].length;
     }
     return html + esc(line.slice(last));
-  },
-
-  /** Render code with line numbers and highlighting */
-  render(data) {
-    const badgeEl = document.getElementById('code-badge');
-    const pathEl = document.getElementById('code-path');
-    const linesEl = document.getElementById('code-lines');
-    const selEl = document.getElementById('code-sel');
-
-    const typeMap = { class: 'CLASS', function: 'FUNC', module: 'MOD' };
-    const cssMap = { class: 'cp-cls', function: 'cp-func', module: 'cp-mod' };
-
-    badgeEl.textContent = typeMap[data.entity_type] || 'FUNC';
-    badgeEl.className = `cp-badge ${cssMap[data.entity_type] || 'cp-func'}`;
-    pathEl.textContent = data.file || '';
-    linesEl.textContent = data.line_start ? `L${data.line_start}-${data.line_end}` : '';
-    selEl.textContent = data.entity_name ? `Selected: ${data.entity_name}` : '';
-
-    const body = document.getElementById('code-body');
-    if (!data.source_lines || data.source_lines.length === 0) {
-      body.innerHTML = '<div class="code-empty">No code available</div>';
-      return;
-    }
-    body.innerHTML = data.source_lines.map(line => `
-      <div class="cl ${line.hl ? 'hl' : ''}">
-        <span class="ln">${line.num}</span>
-        <span class="lc">${line.code}</span>
-      </div>`).join('');
-  },
-
-  scrollToLine(lineNum) {
-    const body = document.getElementById('code-body');
-    for (const line of body.querySelectorAll('.cl')) {
-      const ln = line.querySelector('.ln');
-      if (ln && parseInt(ln.textContent) === lineNum) {
-        line.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        line.style.background = 'rgba(168,85,247,.12)';
-        setTimeout(() => { line.style.background = ''; }, 2000);
-        break;
-      }
-    }
   },
 };

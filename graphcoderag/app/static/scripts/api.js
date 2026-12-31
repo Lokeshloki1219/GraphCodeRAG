@@ -1,87 +1,46 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — API Wrapper
-   Centralized fetch calls to the FastAPI backend.
-   ═══════════════════════════════════════════════════════════ */
+/* Calls to the FastAPI backend. A failed call shows a message and returns null. */
 
 const API = {
-  /** GET request → JSON */
-  async get(path) {
-    try {
-      const res = await fetch(`/api${path}`);
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-      return await res.json();
-    } catch (e) {
-      console.error(`API GET ${path}:`, e);
-      Toast.error(`API error: ${e.message}`);
-      return null;
-    }
-  },
-
-  /** POST request → JSON */
-  async post(path, body = {}) {
+  async _call(method, path, body, quiet) {
     try {
       const res = await fetch(`/api${path}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        method,
+        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `${res.status} ${res.statusText}`);
+        throw new Error(typeof err.detail === 'string' ? err.detail : `The server answered ${res.status} ${res.statusText}`);
       }
       return await res.json();
     } catch (e) {
-      console.error(`API POST ${path}:`, e);
-      Toast.error(`API error: ${e.message}`);
+      console.error(`API ${method} ${path}:`, e);
+      const message = e instanceof TypeError ? 'The server is not answering. Check that it is still running.' : e.message;
+      if (quiet) quiet(message); else Toast.error(message);
       return null;
     }
   },
 
-  /** PUT request → JSON */
-  async put(path, body = {}) {
-    try {
-      const res = await fetch(`/api${path}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `${res.status} ${res.statusText}`);
-      }
-      return await res.json();
-    } catch (e) {
-      console.error(`API PUT ${path}:`, e);
-      Toast.error(`API error: ${e.message}`);
-      return null;
-    }
-  },
-
-  /** DELETE request */
-  async del(path) {
-    try {
-      const res = await fetch(`/api${path}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error(`${res.status}`);
-      return await res.json();
-    } catch (e) {
-      console.error(`API DELETE ${path}:`, e);
-      return null;
-    }
-  },
+  // `quiet` receives the message instead of the corner of the screen
+  get(path, quiet) { return this._call('GET', path, null, quiet); },
+  post(path, body = {}, quiet) { return this._call('POST', path, body, quiet); },
+  put(path, body = {}) { return this._call('PUT', path, body); },
+  del(path) { return this._call('DELETE', path); },
 };
 
-/* ─── Toast Notifications ─── */
 const Toast = {
-  _el: () => document.getElementById('toasts'),
-
   show(msg, type = '', duration = 4000) {
+    const box = $('toasts');
     const el = document.createElement('div');
     el.className = `toast ${type}`;
     el.textContent = msg;
-    this._el().appendChild(el);
-    setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, duration);
+    box.append(el);
+    if (box.matches(':popover-open')) box.hidePopover();
+    box.showPopover();  // shown last, so it is above any open dialog
+    setTimeout(() => {
+      el.classList.add('leaving');
+      setTimeout(() => { el.remove(); if (!box.children.length) box.hidePopover(); }, 300);
+    }, duration);
   },
-
-  error(msg) { this.show(msg, 'error', 5000); },
-  success(msg) { this.show(msg, 'success', 3000); },
+  error(msg) { this.show(msg, 'error', 7000); },
+  success(msg) { this.show(msg); },
 };

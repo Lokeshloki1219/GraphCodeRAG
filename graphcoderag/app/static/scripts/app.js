@@ -1,153 +1,87 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — App Init + Cross-Feature Wiring (Phase 5)
-   ═══════════════════════════════════════════════════════════ */
+/* Start-up, and what happens when the open repository changes */
 
 (function () {
   'use strict';
 
-  // Initialize all modules
-  Sidebar.init();
-  Tabs.init();
-  Files.init();
-  Graph.init();
-  CodeViewer.init();
-  Chat.init();
-  Modal.init();
-  Evaluation.init();
-  Search.init();
-  Settings.init();
+  [Repos, Files, Graph, Chat, Loader, Search, Settings, Stage, Evaluation].forEach(part => part.init());
 
-  /* ─── Cross-Feature Wiring ─── */
+  document.addEventListener('click', (e) => {
+    const find = e.target.closest('[data-find]');
+    if (find) { Stage.show('map'); Graph.find(find.dataset.find); }
+  });
 
-  let switchCounter = 0;
+  let switches = 0;
 
-  /** Status of the active repo; `stats` is the /stats answer, empty when the server is down */
+  /** `stats` is the /stats answer, null when the server is down */
   function showStatus(stats) {
-    document.getElementById('status-pill').classList.toggle('offline', !(stats && stats.graph));
-    document.getElementById('status-text').textContent =
-      !stats ? 'Offline'
-      : stats.graph ? 'Connected'
-      : stats.workspace ? 'No graph: load this repo again'
-      : 'No repo loaded';
+    $('status').textContent = !stats ? 'Server not answering' : stats.workspace && !stats.graph ? 'No graph: load this repo again' : '';
+    $('status').classList.toggle('bad', !stats);
   }
 
-  Events.on('workspace:switch', async (wsId) => {
-    switchCounter++;
-    const currentSwitch = switchCounter;
-    
-    AppState.activeWorkspaceId = wsId;
-    const ws = AppState.workspaces.find(w => w.id === wsId);
-    if (ws) {
-      AppState.activeRepo = ws.repo;
-      AppState.activeBranch = ws.branch || 'main';
-      if (ws.status !== 'active') {
-        ws.status = 'active';  // reopened from history
-        Events.emit('workspaces:loaded', AppState.workspaces);
-      }
-      Events.emit('workspace:activated', wsId);
-      Events.emit('stats:loaded', ws.stats || {});
-    }
+  function clearPanels() {
+    AppState.map = { nodes: [], links: [], total: 0, graph: false };
+    Events.emit('route:changed', new Map());
+    Events.emit('workspace:changed');
+    Chat.setDemos([]);
+    CodeViewer.clear();
+  }
 
-    // Clear UI before loading
-    Events.emit('files:loaded', []);
-    Events.emit('graph:loaded', { nodes: [], edges: [] });
-    document.getElementById('code-body').innerHTML = '<div class="code-empty">Loading code viewer...</div>';
-    document.getElementById('chat-msgs').innerHTML = '<div class="code-empty">Loading chat history...</div>';
+  Events.on('workspace:switch', async (id) => {
+    const mine = ++switches;
+    AppState.activeWorkspaceId = id;
+    const ws = AppState.workspaces.find(w => w.id === id);
+    if (ws) ws.status = 'active';  // it may have been reopened from the closed ones
+    Events.emit('workspaces:loaded');
+    Events.emit('stats:loaded', ws?.stats || {});
+    clearPanels();
+    Graph.loading();
+    Chat.clear();
 
-    // Activate on backend
-    await API.put(`/workspaces/${wsId}/activate`);
-
-    // Reload panels from API
-    const [filesData, graphData, chatData, statsData] = await Promise.all([
-      API.get('/files'),
-      API.get('/graph'),
-      API.get('/chat/history'),
-      API.get('/stats'),
+    if (!await API.put(`/workspaces/${id}/activate`)) return showStatus(await API.get('/stats', () => {}));
+    const [map, chat, stats, demos] = await Promise.all([
+      API.get('/map'), API.get('/chat/history'), API.get('/stats'), API.get('/demo/questions'),
     ]);
-    
-    if (currentSwitch !== switchCounter) return;
+    if (mine !== switches) return;
 
-    showStatus(statsData);
-    Events.emit('files:loaded', (filesData && filesData.files) || []);
-    Events.emit('graph:loaded', (graphData && graphData.nodes) ? graphData : { nodes: [], edges: [] });
-    
-    document.getElementById('code-body').innerHTML = '<div class="code-empty">Select a node or file to view code</div>';
-    
-    Chat.renderHistory((chatData && chatData.history) || []);
+    showStatus(stats);
+    if (map) AppState.map = map;
+    Events.emit('map:loaded');
+    Chat.renderHistory(chat?.history || []);
+    Chat.setDemos(demos?.questions || []);
   });
 
-  Events.on('workspace:close', async (wsId) => {
-    await API.del(`/workspaces/${wsId}`);
-    const closed = AppState.workspaces.find(w => w.id === wsId);
+  Events.on('workspace:close', async (id) => {
+    if (!await API.del(`/workspaces/${id}`)) return;
+    const closed = AppState.workspaces.find(w => w.id === id);
     if (closed) closed.status = 'history';
-    Events.emit('workspaces:loaded', AppState.workspaces);
-    
-    // If we closed the active workspace, switch to another one or clear
-    if (wsId === AppState.activeWorkspaceId) {
-      const activeTabs = AppState.workspaces.filter(w => w.status === 'active');
-      if (activeTabs.length > 0) {
-        Events.emit('workspace:switch', activeTabs[0].id);
-      } else {
-        // Clear UI
-        AppState.activeWorkspaceId = null;
-        Events.emit('files:loaded', []);
-        Events.emit('graph:loaded', { nodes: [], edges: [] });
-        document.getElementById('code-body').innerHTML = '<div class="code-empty">Select a node or file to view code</div>';
-        document.getElementById('chat-msgs').innerHTML = '';
-        showStatus(await API.get('/stats'));
-      }
+    if (id === AppState.activeWorkspaceId) {
+      const next = AppState.workspaces.find(w => w.status === 'active');
+      if (next) return Events.emit('workspace:switch', next.id);
+      switches++;
+      AppState.activeWorkspaceId = null;
+      showNothing();
     }
+    Events.emit('workspaces:loaded');
   });
 
-  Events.on('workspace:reload', async () => {
-    await loadWorkspaces();
-    if (AppState.activeWorkspaceId) Events.emit('workspace:switch', AppState.activeWorkspaceId);
-  });
+  Events.on('workspace:reload', start);
 
-  // History button toggles sidebar
-  document.getElementById('ab-history').addEventListener('click', () => {
-    const sidebar = document.getElementById('sidebar');
-    if (sidebar.classList.contains('collapsed')) {
-      sidebar.classList.remove('collapsed');
-    }
-  });
+  async function showNothing() {
+    clearPanels();
+    Events.emit('map:loaded');
+    Events.emit('stats:loaded', {});
+    Chat.clear();
+    showStatus(await API.get('/stats', () => {}));
+  }
 
-  /* ─── Initial Load ─── */
-
-  async function loadWorkspaces() {
+  async function start() {
     const data = await API.get('/workspaces');
-    if (data && data.workspaces && data.workspaces.length > 0) {
-      AppState.workspaces = data.workspaces.map(w => ({
-        ...w,
-        color: w.color || (w.is_active ? '#a855f7' : '#3b82f6'),
-      }));
-      AppState.activeWorkspaceId = data.active_id;
-    } else {
-      AppState.workspaces = [];
-    }
-
-    Events.emit('workspaces:loaded', AppState.workspaces);
-
-    const active = AppState.workspaces.find(w => w.id === AppState.activeWorkspaceId);
-    if (active) {
-      AppState.activeWorkspaceId = active.id;
-      AppState.activeRepo = active.repo;
-      AppState.activeBranch = active.branch || 'main';
-      Events.emit('workspace:activated', active.id);
-      Events.emit('stats:loaded', active.stats || {});
-    }
+    AppState.workspaces = data?.workspaces || [];
+    AppState.activeWorkspaceId = AppState.workspaces.some(w => w.id === data.active_id) ? data.active_id : null;
+    Events.emit('workspaces:loaded');
+    if (AppState.activeWorkspaceId) Events.emit('workspace:switch', AppState.activeWorkspaceId);
+    else showNothing();
   }
 
-  async function loadInitialData() {
-    await loadWorkspaces();
-
-    if (AppState.activeWorkspaceId) {
-      Events.emit('workspace:switch', AppState.activeWorkspaceId);
-    } else {
-      showStatus(await API.get('/stats'));
-      Events.emit('chat:init');
-    }
-  }
-
-  loadInitialData();
+  start();
 })();

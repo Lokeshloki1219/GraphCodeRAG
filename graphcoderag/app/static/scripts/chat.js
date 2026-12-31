@@ -1,296 +1,203 @@
-/* ═══════════════════════════════════════════════════════════
-   GraphCodeRAG — Chat Panel
-   Features: messages, mode toggle, retrieval trace,
-             source chips, context tagging, send flow
-   ═══════════════════════════════════════════════════════════ */
+/* Questions and answers */
 
 const Chat = {
   init() {
-    const input = document.getElementById('cinput');
-    const sendBtn = document.getElementById('btn-send');
-
-    // Send on button click
-    sendBtn.addEventListener('click', () => this.send());
-    
-    // Demo Mode Button
-    const btnDemo = document.getElementById('btn-demo-mode');
-    if (btnDemo) {
-      btnDemo.addEventListener('click', () => this.openDemoModal());
-    }
-    
-    const btnDemoClose = document.getElementById('btn-demo-x');
-    if (btnDemoClose) {
-      btnDemoClose.addEventListener('click', () => {
-        document.getElementById('demo-modal').style.display = 'none';
-      });
-    }
-
-    // Send on Enter (not Shift+Enter)
+    const input = $('cinput');
+    $('composer').addEventListener('submit', (e) => { e.preventDefault(); this.send(input.value); });
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        this.send();
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.send(input.value); }
+    });
+    input.addEventListener('input', () => this._ready());
+
+    const msgs = $('chat-msgs');
+    msgs.addEventListener('click', (e) => {
+      const source = e.target.closest('.source'), button = e.target.closest('button');
+      if (source) {
+        const { file, name, start, end } = source.dataset;
+        CodeViewer.open({ file, name, start: Number(start) || undefined, end: Number(end) || undefined });
+      } else if (button?.dataset.ask) {
+        this.send(button.dataset.ask);
+      } else if (button?.matches('.show-route')) {
+        Stage.show('map');
+        Graph.route(button.closest('.turn-a').sources);
       }
     });
+    msgs.addEventListener('pointerover', (e) => Graph.point(e.target.closest('.source')?.dataset.file));
+    msgs.addEventListener('pointerleave', () => Graph.point(null));
 
-    // Auto-resize textarea
-    input.addEventListener('input', function () {
-      this.style.height = '20px';
-      this.style.height = Math.min(this.scrollHeight, 80) + 'px';
+    $('btn-demo').addEventListener('click', () => $('demo-dialog').showModal());
+    $('demo-list').addEventListener('click', (e) => {
+      const row = e.target.closest('.demo');
+      if (!row) return;
+      $('demo-dialog').close();
+      input.value = this._demos[row.dataset.i].problem_statement;
+      this._ready();
+      input.focus();
     });
-
-    // Mode toggle
-    document.querySelectorAll('#mode-toggle .mode-opt').forEach(opt => {
-      opt.addEventListener('click', () => {
-        document.querySelectorAll('#mode-toggle .mode-opt').forEach(o => o.classList.remove('on'));
-        opt.classList.add('on');
-        AppState.retrievalMode = opt.dataset.mode;
-      });
-    });
-
-    // Load chat history on init
-    Events.on('chat:init', () => this.loadHistory());
+    Events.on('map:loaded', () => { if (msgs.querySelector('.welcome')) this.renderHistory([]); });
+    this._ready();
   },
 
-  async loadHistory() {
-    const data = await API.get('/chat/history');
-    this.renderHistory((data && data.history) || []);
+  /** The ask button works when there is a question, a repository, and no answer on its way */
+  _ready() {
+    $('btn-send').disabled = this._waiting || !AppState.activeWorkspaceId || !$('cinput').value.trim();
   },
 
   renderHistory(history) {
-    const msgs = document.getElementById('chat-msgs');
-    msgs.innerHTML = '';
-    
-    if (history.length > 0) {
-      for (const msg of history) {
-        if (msg.role === 'user') {
-          const userMsg = document.createElement('div');
-          userMsg.className = 'msg-u';
-          userMsg.innerHTML = `<div class="msg-u-bub">${escapeHTML(msg.content).replace(/`([^`]+)`/g, '<code>$1</code>')}</div>`;
-          msgs.appendChild(userMsg);
-        } else {
-          this._renderAIMessage(msg);
-        }
-      }
-      msgs.scrollTop = msgs.scrollHeight;
+    const msgs = $('chat-msgs');
+    msgs.replaceChildren();
+    for (const m of history) {
+      if (m.role === 'user') this._question(m.content);
+      else this._answer(m);
     }
+    if (!history.length) msgs.innerHTML = this._welcome();
+    msgs.scrollTop = msgs.scrollHeight;
+    this._ready();
   },
 
-  async openDemoModal() {
-    const modal = document.getElementById('demo-modal');
-    const list = document.getElementById('demo-questions-list');
-    list.innerHTML = '<div style="color:var(--text-3); font-size:12px; padding:20px;">Loading SWE-bench test cases...</div>';
-    modal.style.display = 'flex';
-    
-    try {
-      const data = await API.get('/demo/questions');
-      if (!data || !data.questions || data.questions.length === 0) {
-        list.innerHTML = '<div style="color:var(--red); font-size:12px; padding:20px;">No benchmark questions found for this repository.</div>';
-        return;
-      }
-      
-      list.innerHTML = '';
-      data.questions.forEach(q => {
-        const div = document.createElement('div');
-        div.style.cssText = 'padding:12px; border:1px solid var(--border-2); border-radius:6px; cursor:pointer; background:var(--bg-1); transition:all 0.2s;';
-        div.innerHTML = `
-          <div style="font-weight:600; color:var(--purple); margin-bottom:6px; font-size:11px;">${escapeHTML(q.instance_id)}</div>
-          <div style="font-size:12px; color:var(--text-2); white-space:pre-wrap; font-family:var(--font-mono);">${escapeHTML(q.problem_statement.substring(0, 300))}...</div>
-        `;
-        div.onmouseover = () => div.style.borderColor = 'var(--purple)';
-        div.onmouseout = () => div.style.borderColor = 'var(--border-2)';
-        div.onclick = () => {
-          document.getElementById('cinput').value = q.problem_statement;
-          document.getElementById('cinput').style.height = '80px';
-          modal.style.display = 'none';
-        };
-        list.appendChild(div);
-      });
-    } catch (e) {
-      list.innerHTML = `<div style="color:var(--red); font-size:12px; padding:20px;">Error loading: ${escapeHTML(e.message)}</div>`;
+  clear() { this._waiting = false; this.renderHistory([]); },
+
+  _welcome() {
+    if (!AppState.activeWorkspaceId) {
+      return `<div class="welcome"><h2>Ask a codebase how it works</h2>
+        <p>Load a Python repository first. Then ask about it in plain words, and see on the map where each answer came from.</p>
+        <button class="btn btn-main" onclick="Loader.open()">Load a repository</button></div>`;
     }
+    // Suggestions name real files: the biggest one, the most used one, and the two that work together most
+    const { nodes, links } = AppState.map;
+    const biggest = [...nodes].sort((a, b) => b.pieces - a.pieces)[0];
+    const uses = new Map(), pairs = new Map();
+    for (const l of links) {
+      uses.set(l.target, (uses.get(l.target) || 0) + l.n);
+      const pair = [l.source, l.target].sort().join('\n');
+      pairs.set(pair, (pairs.get(pair) || 0) + l.n);
+    }
+    const top = (map) => [...map].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const used = top(uses), pair = top(pairs)?.split('\n');
+    const ideas = [
+      biggest && `What is ${fileLabel(biggest.id)} responsible for?`,
+      used && used !== biggest?.id && `Which parts of the code depend on ${fileLabel(used)}?`,
+      pair && `How do ${fileLabel(pair[0])} and ${fileLabel(pair[1])} work together?`,
+    ].filter(Boolean);
+    return `<div class="welcome"><h2>What do you want to know?</h2>
+      <p>The answer lists the code it is based on, and the map shows how that code was found.</p>
+      <div class="ideas">${ideas.map(q => `<button data-ask="${escapeHTML(q)}">${escapeHTML(q)}</button>`).join('')}</div></div>`;
   },
 
-  /** Send user message */
-  async send() {
-    const input = document.getElementById('cinput');
-    const text = input.value.trim();
-    if (!text) return;
+  /** The bug reports that belong to this repository. The button shows only when there are some. */
+  setDemos(questions) {
+    this._demos = questions;
+    $('btn-demo').hidden = !questions.length;
+    $('demo-list').innerHTML = questions.map((q, i) => {
+      const [title, ...rest] = q.problem_statement.trim().split('\n');
+      return `<button class="demo" data-i="${i}"><strong>${escapeHTML(title)}</strong>
+        <span>${escapeHTML(rest.join(' ').trim().slice(0, 240))}</span><small>${escapeHTML(q.instance_id)}</small></button>`;
+    }).join('');
+  },
 
-    const msgs = document.getElementById('chat-msgs');
+  async send(text) {
+    text = text.trim();
+    if (!text || this._waiting || !AppState.activeWorkspaceId) return;
+    const msgs = $('chat-msgs'), askedIn = AppState.activeWorkspaceId, start = Date.now();
+    msgs.querySelector('.welcome')?.remove();
+    this._question(text, true);
+    $('cinput').value = '';
 
-    // Append user message
-    const userMsg = document.createElement('div');
-    userMsg.className = 'msg-u';
-    userMsg.innerHTML = `<div class="msg-u-bub">${escapeHTML(text).replace(/`([^`]+)`/g, '<code>$1</code>')}</div>`;
-    msgs.appendChild(userMsg);
-
-    // Clear input
-    input.value = '';
-    input.style.height = '20px';
+    const waiting = document.createElement('div');
+    waiting.className = 'waiting';
+    waiting.innerHTML = `<svg class="logo" viewBox="0 0 24 24" aria-hidden="true">${document.querySelector('.logo').innerHTML}</svg>
+      <span>Finding code and writing an answer</span><time aria-hidden="true">0:00</time>`;
+    msgs.append(waiting);
     msgs.scrollTop = msgs.scrollHeight;
+    const timer = setInterval(() => {
+      waiting.querySelector('time').textContent = clock(start);
+      if (Date.now() - start > 9000) waiting.querySelector('span').textContent = 'Still working. The first question after a start takes longer';
+    }, 1000);
+    this._waiting = true;
+    this._ready();
+    Graph.searching(true);
 
-    // Show loading
-    const loadingMsg = document.createElement('div');
-    loadingMsg.className = 'msg-a';
-    loadingMsg.id = 'msg-loading';
-    loadingMsg.innerHTML = `
-      <div class="msg-a-av">G</div>
-      <div class="msg-a-body">
-        <p class="msg-loading">Searching knowledge graph and vector store...</p>
-      </div>`;
-    msgs.appendChild(loadingMsg);
-    msgs.scrollTop = msgs.scrollHeight;
+    let problem = '';
+    const mode = document.querySelector('[name=mode]:checked').value;
+    const data = await API.post('/chat', { message: text, mode }, m => { problem = m; });
+    clearInterval(timer);
+    waiting.remove();
 
-    // Call backend API
-    const askedIn = AppState.activeWorkspaceId;
-    const response = await API.post('/chat', {
-      message: text,
-      mode: AppState.retrievalMode,
-      context_files: AppState.contextFiles,
-    });
-
-    // Remove loading
-    loadingMsg.remove();
-
-    // Another workspace is open now: the server saved the reply in the one that asked
+    // Another repository is open now: the server saved the reply in the one that asked
     if (AppState.activeWorkspaceId !== askedIn) return;
 
-    if (response && response.response) {
-      this._renderAIMessage(response.response);
-    } else {
-      this._renderAIMessage(this._mockResponse(text));
-    }
-
-    msgs.scrollTop = msgs.scrollHeight;
+    this._waiting = false;
+    this._ready();
+    Graph.searching(false);
+    const answer = this._answer(data?.response || { content: `[LLM Error] ${problem}` }, true, text);
+    msgs.scrollTo({ top: answer.previousElementSibling.offsetTop - 4, behavior: calm() ? 'auto' : 'smooth' });
+    if (answer.sources.length) Graph.route(answer.sources);
   },
 
-/** Safe fallback if API fails */
-_mockResponse(query) {
-  return {
-    content: "Sorry, the backend API is unreachable or returned an error. Please ensure the backend is running and connected.",
-    trace: { vector_count: 0, graph_count: 0, merged_count: 0, sources: [] }
-  };
-},
+  _question(text, fresh) {
+    const el = document.createElement('div');
+    el.className = `turn-q${fresh ? ' new' : ''}`;
+    el.innerHTML = escapeHTML(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+    $('chat-msgs').append(el);
+  },
 
-/** Render an AI response message */
-_renderAIMessage(resp) {
-  const msgs = document.getElementById('chat-msgs');
-  const msg = document.createElement('div');
-  msg.className = 'msg-a';
+  _answer(resp, fresh, question) {
+    const content = resp.content || '';
+    const trace = resp.trace || {};
+    const el = document.createElement('div');
+    el.className = `turn-a${fresh ? ' new' : ''}`;
+    el.sources = trace.sources || [];
 
-  const content = resp.content || resp.answer || 'I couldn\'t generate a response.';
-  const trace = resp.trace || {};
-  const sources = trace.sources || [];
+    const failed = content.match(/^(?:\[LLM Error\]|Error:)\s*([\s\S]*)/);
+    const body = failed ? this._problem(failed[1], el.sources.length, question) : `<div class="prose">${this._markdown(content)}</div>`;
+    el.innerHTML = body + this._found(trace, el.sources) + (resp.fixed_files?.length ? this._fixed(resp.fixed_files, el.sources) : '');
+    el.querySelectorAll('.prose > *').forEach((p, i) => p.style.setProperty('--i', i));
+    $('chat-msgs').append(el);
+    return el;
+  },
 
-  // Parse markdown in content and sanitize to prevent XSS
-  let bodyHTML = '';
-  try {
-    const rawHTML = marked.parse(content);
-    // Use DOMPurify if loaded, else fallback to strict escaping
-    if (typeof DOMPurify !== 'undefined') {
-      bodyHTML = DOMPurify.sanitize(rawHTML);
-    } else {
-      bodyHTML = `<p>${escapeHTML(content)}</p>`;
+  _problem(message, hasSources, question) {
+    return `<div class="problem"><strong>${hasSources ? 'The code was found, but no answer was written' : 'No answer this time'}</strong>
+      ${hasSources ? 'The language model did not reply. Check the model in Settings, then ask again.' : ''}
+      <code>${escapeHTML(message)}</code>
+      ${question ? `<p><button class="link-btn" data-ask="${escapeHTML(question)}">Ask again</button></p>` : ''}</div>`;
+  },
+
+  /** Markdown to clean HTML. Without the two libraries (no internet) it stays plain text. */
+  _markdown(text) {
+    if (typeof marked === 'undefined' || typeof DOMPurify === 'undefined') {
+      return `<p style="white-space:pre-wrap">${escapeHTML(text)}</p>`;
     }
-  } catch {
-    bodyHTML = `<p>${escapeHTML(content)}</p>`;
-  }
+    return DOMPurify.sanitize(marked.parse(text));
+  },
 
-  // Handle Ground Truth Side-by-Side (Stacked)
-  if (resp.ground_truth) {
-    let gtHTML = '';
-    try {
-      const gtRawHTML = marked.parse("```diff\n" + resp.ground_truth + "\n```");
-      gtHTML = typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(gtRawHTML) : `<pre><code>${escapeHTML(resp.ground_truth)}</code></pre>`;
-    } catch {
-      gtHTML = `<pre><code>${escapeHTML(resp.ground_truth)}</code></pre>`;
-    }
-    
-    bodyHTML = `
-      <div style="display:flex; flex-direction:column; gap:16px; margin-bottom:12px; border:1px solid var(--border-2); border-radius:8px; overflow:hidden;">
-        <div style="background:var(--bg-1); border-bottom:1px solid var(--border-2);">
-          <div style="padding:8px 12px; background:rgba(96,165,250,0.1); color:var(--blue); font-weight:600; font-size:11px; text-transform:uppercase; border-bottom:1px solid rgba(96,165,250,0.2);">
-            Our System's Generated Fix
-          </div>
-          <div style="padding:16px;">${bodyHTML}</div>
-        </div>
-        <div style="background:var(--bg-1);">
-          <div style="padding:8px 12px; background:rgba(74,222,128,0.1); color:var(--green); font-weight:600; font-size:11px; text-transform:uppercase; border-bottom:1px solid rgba(74,222,128,0.2);">
-            Actual SWE-Bench Developer Patch (Ground Truth)
-          </div>
-          <div style="padding:16px;">${gtHTML}</div>
-        </div>
-      </div>
-    `;
-  }
+  /** For a known bug report: the files the developers changed, and whether the search found them */
+  _fixed(files, sources) {
+    return `<section class="found"><h3>The developers fixed it in</h3><ul class="sources">${files.map(f => {
+      const hit = sources.find(s => s.file === f);
+      return `<li><button class="source" data-file="${escapeHTML(f)}" title="${escapeHTML(f)}">
+        <span class="source-name">${escapeHTML(f)}</span><span class="source-score ${hit ? 'hit' : ''}">${hit ? 'found' : 'not in the best matches'}</span></button></li>`;
+    }).join('')}</ul></section>`;
+  },
 
-  // Source chips
-  let chipsHTML = '';
-  if (sources.length > 0) {
-    chipsHTML = '<div class="chips">' + sources.map(s => {
-      const isGraph = s.source === 'graph' || s.source === 'hybrid';
-      const cls = isGraph ? 'chip-g' : 'chip-v';
-      const dotColor = isGraph ? 'var(--green)' : 'var(--blue)';
-      const score = s.score ? s.score.toFixed(2) : '';
-      
-      // Feature: Two-Tier visualization based on child count
-      let connectionLabel = score;
-      if (s.children_count > 0) {
-        connectionLabel = `Vector (${s.children_count} matched) &rarr; Parent`;
-      } else if (s.hops) {
-        connectionLabel = `${s.hops}-hop dependency`;
-      }
-      
-      return `<div class="chip ${cls}" data-name="${escapeHTML(s.name || '')}" data-file="${escapeHTML(s.file || '')}">
-        <div class="chip-dot" style="background:${dotColor}"></div>
-        ${s.file ? escapeHTML(s.file.split('/').pop()) : ''}${s.name ? ':' + escapeHTML(s.name) : ''} <span style="opacity:.6; margin-left:4px;">${connectionLabel}</span>
-      </div>`;
-    }).join('') + '</div>';
-  }
-
-    // Retrieval trace
-    let traceHTML = '';
-    if (trace.vector_count !== undefined) {
-      const total = (trace.vector_count || 0) + (trace.graph_count || 0);
-      traceHTML = `
-        <div class="trace">
-          <div class="trace-hd" onclick="let b=this.nextElementSibling,a=this.querySelector('.arr');b.classList.toggle('open');a.classList.toggle('open')">
-            <span class="arr">&#9654;</span> Retrieval trace &mdash; ${trace.merged_count || total} chunks merged
-          </div>
-          <div class="trace-bd">
-            <div class="trace-step"><div class="trace-num tn-v">1</div><div>Vector: <strong style="color:var(--text-1)">${trace.vector_count || 0} chunks</strong> (cosine similarity)</div></div>
-            <div class="trace-step"><div class="trace-num tn-g">2</div><div>Graph: <strong style="color:var(--text-1)">+${trace.graph_count || 0} chunks</strong> via dependency edges</div></div>
-            <div class="trace-step"><div class="trace-num tn-m">3</div><div>Merged: <strong style="color:var(--text-1)">${trace.merged_count || total} unique</strong> re-ranked by hybrid score</div></div>
-          </div>
-        </div>`;
-    }
-
-    msg.innerHTML = `
-      <div class="msg-a-av">G</div>
-      <div class="msg-a-body">
-        ${bodyHTML}
-        ${chipsHTML}
-        ${traceHTML}
-      </div>`;
-
-    msgs.appendChild(msg);
-
-    // Chip click handlers
-    msg.querySelectorAll('.chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        const name = chip.dataset.name;
-        if (name) {
-          Graph.selectNode(name);
-          Events.emit('node:selected', { id: name, file: chip.dataset.file, type: 'function' });
-        }
-      });
-    });
-
-    // Highlight graph nodes from sources
-    if (sources.length > 0) {
-      const graphNodes = sources.filter(s => s.source === 'graph' || s.source === 'hybrid').map(s => s.name);
-      Events.emit('graph:highlight', graphNodes);
-    }
+  /** Which code the answer is based on, and how it was found */
+  _found(trace, sources) {
+    if (!sources.length) return '';
+    const meaning = trace.vector_count || 0, links = trace.graph_count || 0, total = trace.merged_count || sources.length;
+    const how = { vector: ['', 'Found by meaning'], graph: ['links', 'Found through links'], hybrid: ['both', 'Found by meaning and through links'] };
+    return `<section class="found">
+      <div class="found-head"><h3>Based on ${total} pieces of code</h3><button class="link-btn show-route">Show on map</button></div>
+      <div class="found-bar" aria-hidden="true">${meaning ? `<i style="--n:${meaning}"></i>` : ''}${links ? `<i class="links" style="--n:${links}"></i>` : ''}</div>
+      <div class="found-key">${meaning ? `<span><i class="mark"></i>${meaning} by meaning only</span>` : ''}${links ? `<span><i class="mark links"></i>${links} through links</span>` : ''}</div>
+      <ul class="sources">${sources.map(s => {
+        const [mark, title] = how[s.source] || how.vector;
+        return `<li><button class="source" data-file="${escapeHTML(s.file)}" data-name="${escapeHTML(s.name)}" data-start="${s.start || ''}" data-end="${s.end || ''}" title="${escapeHTML(s.file)}">
+          <i class="mark ${mark}" title="${title}"></i><span class="sr-only">${title}:</span>
+          <span class="source-name">${escapeHTML(s.name === 'module_level' ? 'top of file' : s.name)}</span>
+          <span class="source-file">${escapeHTML(fileLabel(s.file || ''))}</span>
+          <span class="source-score">${(s.score || 0).toFixed(2)}</span></button></li>`;
+      }).join('')}</ul>
+      ${total > sources.length ? `<p class="hint">The ${sources.length} best matches of ${total}</p>` : ''}
+    </section>`;
   },
 };
