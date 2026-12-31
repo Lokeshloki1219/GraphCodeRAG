@@ -515,10 +515,6 @@ def test_settings_are_saved_applied_and_checked(tmp_path, monkeypatch):
     assert "evil" not in env.read_text()
 
 
-def test_evaluation_panel_counts_the_cases():
-    assert all(r["instances"] == 15 for r in api.get_evaluation()["per_repo"])
-
-
 # ── Frontend ──
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")

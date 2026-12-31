@@ -47,3 +47,20 @@ def test_a_known_bug_report_names_the_fixed_files_whatever_its_line_endings(load
     ask = lambda text: api.chat(api.ChatRequest(message=text))["response"]
     assert ask("Wrong total\n\nIt is always 1")["fixed_files"] == ["pkg/cart.py"]
     assert "fixed_files" not in ask("Something else")
+
+
+def test_the_results_page_shows_the_numbers_of_the_readme():
+    results = api.get_evaluation()
+    search, newer = results["search"], results["newer"]
+    assert [search[k] for k in ("questions", "plain", "code", "graph")] == [148, 79, 100, 103]
+    assert (search["better"], search["worse"], round(search["p"], 3)) == (7, 4, 0.549)
+    assert len(search["projects"]) == 10
+    for method in ("questions", "plain", "graph"):
+        assert sum(p[method] for p in search["projects"]) == search[method]
+    assert [newer[k] for k in ("questions", "graph", "new")] == [64, 44, 52]
+    assert (newer["better"], newer["worse"], round(newer["p"], 3)) == (10, 2, 0.039)
+
+
+def test_the_results_page_works_without_result_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "RESULTS_DIR", tmp_path)
+    assert api.get_evaluation() == {"search": None, "newer": None}

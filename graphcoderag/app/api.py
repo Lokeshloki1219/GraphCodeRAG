@@ -515,93 +515,52 @@ def _has_graph(workspace) -> bool:
 #  EVALUATION ENDPOINT
 # ═══════════════════════════════════════════════════════════════
 
+RESULTS_DIR = PROJECT_ROOT / "evaluation_results"
+
+
+def _saved_results(name: str) -> list:
+    """The answered questions of one saved test, or [] when the file is not there."""
+    try:
+        lines = (RESULTS_DIR / name).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    return [row for row in map(json.loads, lines) if "found" in row]  # the first line names the code version
+
+
 @app.get("/api/evaluation")
 def get_evaluation():
-    """Return evaluation metrics from actual evaluation runs on SWE-bench Lite."""
-    eval_dir = Path(__file__).resolve().parent.parent.parent / "evaluation_results"
-    latest_file = None
-    
-    if eval_dir.exists():
-        json_files = list(eval_dir.glob("swebench_v2_*.json"))
-        if json_files:
-            latest_file = sorted(json_files)[-1]
-            
-    if not latest_file:
-        # Fallback empty state
-        return {
-            "study": {"title": "No Evaluation Data Found", "instances": 0, "repositories": []},
-            "methods": [],
-            "metrics": {},
-            "per_repo": [],
-            "key_findings": ["Run swebench_runner_v2.py to generate evaluation metrics."]
-        }
+    """How often each search had every file the fix changed in its first 10 pieces of code. Counted from saved tests."""
+    from graphcoderag.evaluation.metrics import all_found, sign_test
 
-    try:
-        data = json.loads(latest_file.read_text(encoding="utf-8"))
-        repos = data.get("repos", {})
-        
-        metrics_dict = {}
-        per_repo_list = []
-        
-        for repo_name, repo_data in repos.items():
-            agg = repo_data.get("retrieval", {}).get("aggregated", {}).get("K=5", {})
-            if not agg:
-                continue
-                
-            standard = agg.get("A", {})
-            hybrid = agg.get("B_hybrid", {})
-            
-            mrr_g = hybrid.get("mrr", 0)
-            mrr_s = standard.get("mrr", 0)
-            
-            delta = mrr_g - mrr_s
-            pct_delta = f"+{(delta / mrr_s * 100):.1f}%" if mrr_s > 0 and delta > 0 else f"{(delta / (mrr_s or 1) * 100):.1f}%"
-            
-            metrics_dict[f"mrr_{repo_name}"] = {
-                "label": f"MRR@5 ({repo_name})",
-                "description": f"Dynamic evaluation result from {latest_file.name}",
-                "values": {"graphcoderag": mrr_g, "standard_rag": mrr_s},
-                "repo": repo_name
-            }
-            
-            per_repo_list.append({
-                "repo": repo_name,
-                "instances": len(repo_data["retrieval"].get("per_case", [])),
-                "graphcoderag_mrr": mrr_g,
-                "standard_mrr": mrr_s,
-                "delta_mrr": pct_delta,
-                "finding": f"GraphCodeRAG achieved an MRR of {mrr_g:.3f} compared to Standard RAG's {mrr_s:.3f}."
-            })
-            
-        return {
-            "study": {
-                "title": f"Retrieval Evaluation -- {latest_file.name}",
-                "instances": sum(r["instances"] for r in per_repo_list),
-                "repositories": list(repos.keys()),
-            },
-            "methods": [
-                {
-                    "name": "GraphCodeRAG (AST+Vec)",
-                    "description": "AST-aware chunking + hybrid retrieval",
-                    "color": "#a855f7",
-                },
-                {
-                    "name": "Standard RAG",
-                    "description": "Character-based chunking + vector similarity",
-                    "color": "#60a5fa",
-                },
-            ],
-            "metrics": metrics_dict,
-            "per_repo": per_repo_list,
-            "key_findings": [
-                f"Parsed from local execution: {latest_file.name}",
-                "Metrics represent K=5 retrieval evaluation.",
-                "Generation quality evaluation requires running the LLM-as-a-judge pipeline."
-            ]
-        }
-    except Exception as e:
-        logger.error(f"Failed to parse eval file: {e}")
-        raise HTTPException(500, "Internal Server Error")
+    def hit(row, method, top=10):
+        return all_found([path for path, _ in row["found"][method][:top]], row["wanted"]["files"])
+
+    def count(rows, method):
+        return sum(hit(row, method) for row in rows)
+
+    def compare(pairs):
+        better, worse = pairs.count((False, True)), pairs.count((True, False))
+        return {"better": better, "worse": worse, "p": sign_test(better, worse)}
+
+    rows, exam = _saved_results("benchmark_148.jsonl"), _saved_results("benchmark_exam_64.jsonl")
+    projects = Counter(row["repo"] for row in rows)
+    # As in the test itself: the new search gets no more places than the search with the graph used
+    places = [min(10, len(row["found"]["B_hybrid"])) for row in exam]
+    return {
+        "search": rows and {
+            "questions": len(rows),
+            "plain": count(rows, "A"), "code": count(rows, "B_vec"), "graph": count(rows, "B_hybrid"),
+            **compare([(hit(row, "B_vec"), hit(row, "B_hybrid")) for row in rows]),
+            "projects": [{"repo": repo.split("/")[-1], "questions": n,
+                          "plain": count([r for r in rows if r["repo"] == repo], "A"),
+                          "graph": count([r for r in rows if r["repo"] == repo], "B_hybrid")}
+                         for repo, n in projects.most_common()],
+        } or None,
+        "newer": exam and {
+            "questions": len(exam), "graph": count(exam, "B_hybrid"), "new": count(exam, "mix"),
+            **compare([(hit(row, "B_hybrid", n), hit(row, "mix", n)) for row, n in zip(exam, places)]),
+        } or None,
+    }
 
 
 # ═══════════════════════════════════════════════════════════════
