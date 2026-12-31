@@ -11,6 +11,7 @@ Usage:
         clues.code("how are arguments parsed?")   # chunk_id -> points
         clues.past("how are arguments parsed?")   # file -> points
 """
+import contextlib
 import os
 import re
 import sqlite3
@@ -34,7 +35,21 @@ SCHEMA = f"""
 
 class CluesNotLoaded(RuntimeError):
     def __init__(self):
-        super().__init__("This repository has no word index. Load it again.")
+        super().__init__("The word index of this repository is missing, damaged or from another load. Load it again.")
+
+
+class CluesInUse(RuntimeError):
+    def __init__(self):
+        super().__init__("Another program is using the word index of this repository, for example to search. "
+                         "Try again when it is done.")
+
+
+@contextlib.contextmanager
+def _changing_files():
+    try:
+        yield
+    except PermissionError as error:  # Windows does not change a file that is open
+        raise CluesInUse() from error
 
 
 def split_words(text: str) -> List[str]:
@@ -56,14 +71,16 @@ def _any_word(question: str) -> str:
 
 def clear_clues(folder) -> None:
     """Delete the file, so that a load that stops halfway never leaves an older one behind."""
-    (Path(folder) / "clues.sqlite").unlink(missing_ok=True)
+    with _changing_files():
+        (Path(folder) / "clues.sqlite").unlink(missing_ok=True)
 
 
 def write_clues(folder, chunks: list, commits: List[Commit] = ()) -> None:
     """Store the words of these chunks and commits, newest commit first."""
     path = Path(folder) / "clues.sqlite"
     unfinished = path.with_name("clues.sqlite.tmp")
-    unfinished.unlink(missing_ok=True)
+    with _changing_files():
+        unfinished.unlink(missing_ok=True)
     if len(commits) <= FEWEST_COMMITS:
         commits = ()
     db = sqlite3.connect(unfinished)
@@ -82,7 +99,8 @@ def write_clues(folder, chunks: list, commits: List[Commit] = ()) -> None:
         db.commit()
     finally:
         db.close()
-    os.replace(unfinished, path)
+    with _changing_files():
+        os.replace(unfinished, path)
 
 
 class ClueStore:
@@ -93,7 +111,12 @@ class ClueStore:
         if not path.is_file():
             raise CluesNotLoaded()
         self._db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
-        self.has_past = bool(self._rows("SELECT EXISTS (SELECT * FROM changed)", ())[0][0])
+        try:
+            self.has_past = bool(self._rows("SELECT EXISTS (SELECT * FROM changed)", ())[0][0])
+            self.pieces = {chunk_id for chunk_id, in self._rows("SELECT chunk_id FROM piece", ())}
+        except sqlite3.OperationalError as error:  # a table is missing
+            self.close()
+            raise CluesNotLoaded() from error
 
     def _rows(self, sql: str, values) -> list:
         try:

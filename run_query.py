@@ -18,6 +18,7 @@ Usage:
 import argparse
 import sys
 from collections import defaultdict
+from contextlib import closing
 from pathlib import Path
 from rich.console import Console
 from rich.markdown import Markdown
@@ -60,25 +61,24 @@ def run_query(
     from graphcoderag.retrieval.mix_retriever import LABELS, MixRetriever
     from graphcoderag.storage.clue_store import CluesNotLoaded
 
+    sure = None
     try:
-        retriever = HybridRetriever(collection_name=collection) if vector_only else MixRetriever(collection)
+        # Closed before the answer is written: Windows cannot load the repository again while its files are open
+        with closing(HybridRetriever(collection_name=collection) if vector_only
+                     else MixRetriever(collection)) as retriever:
+            if (retriever.vector_retriever.store if vector_only else retriever.store).damaged:
+                console.print("[red]The search index of this repository is incomplete. Load it again.[/red]")
+                return
+            if vector_only:
+                results = retriever.retrieve_vector_only(query, top_k=top_k)
+            else:
+                results, sure = retriever.retrieve(query, top_k=top_k)
     except CluesNotLoaded as e:
         console.print(f"[red]{e}[/red]")
         return
-    if (retriever.vector_retriever.store if vector_only else retriever.store).damaged:
-        console.print("[red]The search index of this repository is incomplete. Load it again.[/red]")
-        retriever.close()
-        return
-
-    sure = None
-    if vector_only:
-        results = retriever.retrieve_vector_only(query, top_k=top_k)
-    else:
-        results, sure = retriever.retrieve(query, top_k=top_k)
 
     if not results:
         console.print("[red]No relevant code found. Make sure you've run ingestion first.[/red]")
-        retriever.close()
         return
 
     # Count sources
@@ -106,7 +106,6 @@ def run_query(
             console.print(f"[red]Cannot connect to LLM backend: {backend}[/red]")
             console.print("[yellow]Showing retrieved context only:[/yellow]\n")
             _display_context(results)
-            retriever.close()
             return
 
         console.print(f"  Using: [cyan]{generator.model}[/cyan] ({'local' if generator.use_local else 'cloud'})")
@@ -134,8 +133,6 @@ def run_query(
         console.print(f"[red]Generation error: {escape(str(e))}[/red]")
         console.print("[yellow]Showing retrieved context instead:[/yellow]\n")
         _display_context(results)
-
-    retriever.close()
 
 
 def run_interactive(collection: str):

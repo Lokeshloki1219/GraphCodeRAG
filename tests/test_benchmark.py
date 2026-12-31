@@ -17,7 +17,6 @@ from graphcoderag.evaluation.git_versions import git, write_version
 from graphcoderag.evaluation.metrics import all_found, sign_test
 from graphcoderag.evaluation.questions import HELD_BACK, Question, clean_texts, load_questions
 from graphcoderag.ingestion.history import read_history
-from graphcoderag.retrieval.hybrid_retriever import HybridRetriever
 from graphcoderag.retrieval.mix_retriever import Answer, MixRetriever
 from graphcoderag.storage import embedding, faiss_store
 from graphcoderag.storage.clue_store import ClueStore
@@ -149,6 +148,65 @@ def test_merges_are_not_past_changes_but_what_they_join_is(package):
     git(package, "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
         "merge", "-q", "--no-ff", "-m", "Join", "side")
     assert sorted(message for message, _ in read_history(package)) == ["On the side", "start"]
+
+
+def test_a_change_that_a_merge_dropped_is_still_a_past_change(package):
+    git(package, "checkout", "-q", "-b", "side")
+    _commit(package, "On the side", {"pkg/one.py": "a = 1\n"})
+    git(package, "checkout", "-q", "main")
+    git(package, "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+        "merge", "-q", "-s", "ours", "-m", "Join", "side")
+    assert "On the side" in [message for message, _ in read_history(package)]
+
+
+def test_a_renamed_file_counts_under_both_names(history):
+    repo, _ = history
+    text = (repo / "app.py").read_text()
+    _commit(repo, "rename", {"app.py": None, "new.py": text})
+    assert read_history(repo)[0] == ("rename", ["app.py", "new.py"])
+
+
+def test_reading_past_changes_never_starts_a_program_of_the_repo(history, tmp_path):
+    repo, _ = history
+    program = tmp_path / "program.sh"
+    program.write_text(f"#!/bin/sh\ntouch '{(tmp_path / 'it ran').as_posix()}'\n", newline="\n")
+    program.chmod(0o755)
+    signed = git(repo, "cat-file", "commit", "HEAD").replace(
+        "\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n", 1)
+    (tmp_path / "commit").write_text(signed, newline="\n")
+    git(repo, "reset", "-q", "--soft", git(repo, "hash-object", "-t", "commit", "-w", tmp_path / "commit").strip())
+    git(repo, "config", "gpg.program", program.as_posix())
+    git(repo, "config", "log.showSignature", "true")
+    assert read_history(repo)[0] == ("third", ["old.py"]) and not (tmp_path / "it ran").exists()
+    git(repo, "log", "-1")  # the program would have run
+    assert (tmp_path / "it ran").exists()
+
+
+def test_reading_past_changes_downloads_nothing(history, tmp_path):
+    repo, _ = history
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(tmp_path, "clone", "-q", "--filter=tree:0", "--no-checkout", repo.as_uri(), "partial")
+    with pytest.raises(subprocess.CalledProcessError):  # the lists of files are missing
+        read_history(tmp_path / "partial")
+
+
+def test_odd_messages_and_file_names_are_read_as_they_are(tmp_path):
+    """Windows cannot store such names, but the history of a repo from Linux can hold them."""
+    def write(*args, text):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+                               *args], input=text.encode(), capture_output=True, check=True).stdout.decode().strip()
+    git(tmp_path, "init", "-q")
+    names = ["a.py", 'odd"name.py', "two\nlines.py"]
+    message = "fix parser\n\na.py\na.py\n\x01remainder\x03"
+    parent, expected = [], []
+    for text in (message, "", "last"):
+        blob = write("hash-object", "-w", "--stdin", text=f"x = {text!r}\n")
+        tree = write("mktree", "-z", text="".join(f"100644 blob {blob}\t{name}\0" for name in names))
+        commit = write("commit-tree", tree, *parent, text=text)
+        parent = ["-p", commit]
+        expected.insert(0, (text, names))
+    assert read_history(tmp_path, commit) == expected
 
 
 def test_no_past_changes_without_a_git_repo(tmp_path):

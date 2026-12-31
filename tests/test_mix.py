@@ -1,5 +1,6 @@
 """Tests for search by meaning, words and past changes. Fast and offline."""
 import re
+import sqlite3
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +51,15 @@ def test_common_words_and_other_alphabets_match_nothing(tmp_path):
     assert clues.code("what is this for") == clues.code("как это работает") == clues.code("") == {}
 
 
+def test_names_of_files_and_classes_count_and_common_words_do_not(tmp_path):
+    chunks = _chunks(tmp_path, {"billing.py": "class Invoice:\n    def total(self):\n        return 'what is this'\n"})
+    write_clues(tmp_path, chunks)
+    with ClueStore(tmp_path) as clues:
+        for question in ("billing", "invoice"):
+            assert "total" in {c.name.split(".")[-1] for c in chunks if c.chunk_id in clues.code(question)}
+        assert clues.code("what is this") == {}
+
+
 def test_a_commit_shares_its_points_among_its_files(tmp_path):
     alone, shared = ("fix parser", ["a.py"]), ("fix parser", ["pkg/b.py", "tests/test_b.py"])
     clues, _ = _clues(tmp_path, [alone, shared, *OTHER])
@@ -88,6 +98,21 @@ def test_a_missing_or_damaged_file_says_load_again(tmp_path):
     clear_clues(tmp_path)  # nothing there is fine
     with pytest.raises(CluesNotLoaded, match="Load it again."):
         ClueStore(tmp_path)
+
+
+def test_an_unfinished_file_says_load_again_and_is_let_go(tmp_path):
+    for content in (b"", None):
+        clear_clues(tmp_path)
+        if content is None:  # the tables are there, but not all of them
+            db = sqlite3.connect(tmp_path / "clues.sqlite")
+            db.execute("CREATE TABLE changed (past INTEGER, file TEXT, share REAL)")
+            db.close()
+        else:
+            (tmp_path / "clues.sqlite").write_bytes(content)
+        with pytest.raises(CluesNotLoaded, match="Load it again.") as kept:  # keeps the failed store alive
+            ClueStore(tmp_path)
+        clear_clues(tmp_path)  # Windows cannot delete a file that is open
+        del kept
 
 
 # ── The mix ──
@@ -171,7 +196,9 @@ def test_sure_when_all_clues_agree_on_the_first_file(load_mix):
     assert two_clues.retrieve("wanted").sure is True
     assert two_clues.retrieve("what is it").sure is False  # no words to compare
     assert load_mix(files, agree + OTHER).retrieve("wanted").sure is True
-    mix = load_mix(files, differ + OTHER)
+    behind = [("fix wanted", ["m0.py", "m9.py"])]  # half the points each: the last of these files
+    assert load_mix(files, differ[:2] + behind + OTHER).retrieve("wanted").sure is True  # third is enough
+    mix = load_mix(files, differ + behind + OTHER)  # fourth is not
     assert mix.retrieve("wanted").sure is False and mix.retrieve("wanted", use_past=False).sure is True
 
 
@@ -182,5 +209,15 @@ def test_no_label_in_a_small_project(load_mix):
 def test_an_index_from_before_the_upgrade_must_be_loaded_again(load_mix):
     load_mix(TEN).close()
     clear_clues(FaissVectorStore("mix").index_dir)
+    with pytest.raises(CluesNotLoaded, match="Load it again."):
+        MixRetriever("mix")
+
+
+@pytest.mark.parametrize("words_of", ["an older load", "a newer load"])
+def test_words_and_vectors_of_different_loads_must_be_loaded_again(load_mix, tmp_path, words_of):
+    load_mix(TEN).close()
+    other = {"m0.py": _function("added", .5) + TEN["m0.py"]} if words_of == "a newer load" else {}
+    chunks = _chunks(tmp_path, other)
+    write_clues(FaissVectorStore("mix").index_dir, chunks if other else chunks[1:])
     with pytest.raises(CluesNotLoaded, match="Load it again."):
         MixRetriever("mix")

@@ -1,5 +1,7 @@
 """Tests for the command line tools. Fast and offline."""
+import os
 import runpy
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -9,7 +11,7 @@ import run_query
 from graphcoderag.generation.generator import LLMGenerator
 from graphcoderag.retrieval.mix_retriever import LABELS, MixRetriever
 from graphcoderag.storage import faiss_store
-from graphcoderag.storage.clue_store import CluesNotLoaded, clear_clues
+from graphcoderag.storage.clue_store import CluesInUse, CluesNotLoaded, clear_clues, write_clues
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection, cli_repos, pick_cli_repo
 from graphcoderag.storage.graph_store import GraphNotLoaded, GraphStore
 
@@ -150,6 +152,15 @@ def test_skip_vector_keeps_the_word_index(tmp_path):
     assert file.read_bytes() == before
 
 
+def test_a_first_load_with_skip_vector_says_that_questions_need_more(tmp_path, capsys):
+    repo = _repo(tmp_path / "app")
+    for number in (1, 0):
+        run_ingestion.run_ingestion(repo, skip_vector=True)
+        assert capsys.readouterr().out.count("Load again without --skip-vector") == number
+        run_ingestion.run_ingestion(repo)
+        capsys.readouterr()
+
+
 # ── Questions ──
 
 def test_a_question_to_an_older_load_says_what_to_do(tmp_path, capsys):
@@ -169,6 +180,48 @@ def test_a_question_to_a_damaged_index_says_what_to_do(tmp_path, capsys, vector_
     run_query.run_query("help", cli_collection(repo), vector_only=vector_only)
     shown = " ".join(capsys.readouterr().out.split())
     assert "Load it again." in shown and "Found" not in shown
+
+
+def test_a_damaged_word_index_does_not_end_the_session(tmp_path, monkeypatch, capsys):
+    """Some damage only shows when a word is looked up."""
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    db = sqlite3.connect(FaissVectorStore(cli_collection(repo)).index_dir / "clues.sqlite")
+    db.execute("DELETE FROM code_data WHERE id > 10")
+    db.commit()
+    db.close()
+    MixRetriever(cli_collection(repo)).close()  # not noticed when it is opened
+    typed = iter(["help", "/quit"])
+    monkeypatch.setattr(run_query.console, "input", lambda _: next(typed))
+    capsys.readouterr()
+    run_query.run_interactive(cli_collection(repo))
+    shown = capsys.readouterr().out
+    assert "Load it again." in shown and "Goodbye!" in shown
+
+
+@pytest.mark.parametrize("vector_only", [False, True])
+def test_a_repo_can_be_loaded_while_an_answer_is_written(tmp_path, monkeypatch, vector_only):
+    repo, loads = _repo(tmp_path / "app"), []
+    run_ingestion.run_ingestion(repo)
+    monkeypatch.setattr(LLMGenerator, "test_connection", lambda self: loads.append(run_ingestion.run_ingestion(repo)))
+    run_query.run_query("help", cli_collection(repo), vector_only=vector_only)
+    assert len(loads) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to delete a file that is open")
+def test_loading_during_a_search_stops_with_a_reason_and_changes_nothing(tmp_path, monkeypatch, capsys):
+    repo = _repo(tmp_path / "app")
+    run_ingestion.run_ingestion(repo)
+    _repo(tmp_path / "app", "def fresh():\n    pass\n")
+    with MixRetriever(cli_collection(repo)) as search:
+        monkeypatch.setattr("sys.argv", ["run_ingestion.py", "--repo-path", repo])
+        with pytest.raises(SystemExit) as stopped:
+            runpy.run_path(run_ingestion.__file__, run_name="__main__")
+        with pytest.raises(CluesInUse):  # when the new file is put in its place
+            write_clues(search.store.index_dir, [])
+    assert stopped.value.code == 1 and "Try again" in capsys.readouterr().out
+    with MixRetriever(cli_collection(repo)) as search, _graph(repo) as graph:
+        assert search.retrieve("help").results and graph.find("run")
 
 
 def test_the_command_line_shows_ten_results_and_the_label(tmp_path, monkeypatch, capsys):

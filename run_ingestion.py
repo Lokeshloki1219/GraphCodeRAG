@@ -19,7 +19,7 @@ from graphcoderag.config import REPOS_DIR
 from graphcoderag.ingestion.file_scanner import clone_dir
 from graphcoderag.ingestion.history import past_changes
 from graphcoderag.ingestion.pipeline import ParsedRepo, parse_repository
-from graphcoderag.storage.clue_store import clear_clues, write_clues
+from graphcoderag.storage.clue_store import CluesInUse, clear_clues, write_clues
 from graphcoderag.storage.faiss_store import FaissVectorStore, cli_collection
 from graphcoderag.storage.graph_store import GraphStore
 
@@ -72,6 +72,8 @@ def run_ingestion(
         console.print("[bold]Step 2/4:[/bold] Storing in vector store...")
         if skip_vector:
             console.print("  [yellow]Skipped (--skip-vector flag)[/yellow]\n")
+            if not vector_store.count():
+                console.print("  Questions need it. Load again without --skip-vector to ask some.\n")
         else:
             try:
                 console.print(f"  Embedding what changed in {len(all_chunks)} chunks...")
@@ -158,4 +160,8 @@ if __name__ == "__main__":
         console.print("[red]Error: Provide --repo-path or --repo-url[/red]")
         sys.exit(1)
 
-    run_ingestion(repo_path, skip_graph=args.skip_graph, skip_vector=args.skip_vector)
+    try:
+        run_ingestion(repo_path, skip_graph=args.skip_graph, skip_vector=args.skip_vector)
+    except CluesInUse as e:
+        console.print(f"[red]{e}[/red]")
+        sys.exit(1)

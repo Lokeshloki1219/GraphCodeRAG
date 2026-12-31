@@ -323,7 +323,7 @@ The new search was built with the other 84 questions, so its numbers there prove
 - The tables of May 2026 are gone, because they searched pytest bugs in code where they were already fixed. The new scores can be lower for that reason, and cannot be compared with the old ones.
 - Four diffusers questions share one text but have different answers, so no method can get them all right.
 - In one sqlglot question (4434), Loc-Bench lists only some of the files that the fix changed.
-- Code outside functions and classes that is longer than 1,500 characters is not searchable yet, such as long tables of constants. This holds for every method except plain text.
+- Code outside functions and classes that is longer than 1,500 characters, such as a long table of constants, cannot be found by its meaning yet. The new search can still find it by its words and past changes.
 - The embedding model may have seen these projects in training. That can raise the scores of every method.
 - **No untouched questions are left.** yt-dlp, diffusers, modin and keras were held back for the final test and are used up now. A later change to the search needs new questions to confirm a gain.
 

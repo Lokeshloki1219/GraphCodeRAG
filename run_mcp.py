@@ -147,8 +147,8 @@ def search_code(
     """Find the code in a loaded repository that fits a question, best match first.
 
     Useful when the words used in the code are not known. Returns the 10 best functions, classes and modules with
-    their file, lines and code; long code is cut. Says whether the first result can be trusted; the others are
-    not judged. The first search after the start takes some seconds longer.
+    their file, lines and code; long code is cut. Says whether the first result can be trusted, except in projects
+    with fewer than 10 files; the others are not judged. The first search after the start takes some seconds longer.
     To find the uses of a known function or class, use find_callers.
     """
     with _working():

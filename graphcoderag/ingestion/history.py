@@ -1,5 +1,6 @@
 """History -- the past changes of a repository, read from git. Changes and downloads nothing."""
 import subprocess
+from itertools import takewhile
 from pathlib import Path
 from typing import List, Tuple
 
@@ -18,13 +19,17 @@ def read_history(folder, commit: str = "HEAD") -> List[Commit]:
     Raises CalledProcessError when there is no git repo or no commit, FileNotFoundError without git.
     """
     # --no-show-signature: a repo's settings can name the program that checks signatures
-    log = git(folder, "-c", "core.quotepath=false", "log", "--no-merges", "--no-renames", "--no-show-signature",
+    log = git(folder, "log", "-z", "--no-merges", "--no-renames", "--no-show-signature",
               "--encoding=UTF-8", "--full-history", "--relative", "--name-only", "-n", str(NEWEST),
-              "--format=%x01%B%x03", commit, "--", ".", env={"GIT_NO_LAZY_FETCH": "1"})
+              "--format=%x00%B%x00", commit, "--", ".", env={"GIT_NO_LAZY_FETCH": "1"})
+    # For each commit: nothing, its message, nothing, a new line and its files. No message or name can hold a \0
+    parts = iter(log.split("\0"))
+    next(parts)
     commits = []
-    for entry in log.split("\x01")[1:]:
-        message, _, files = entry.rpartition("\x03")
-        commits.append((message.strip()[:MAX_MESSAGE], [path for path in files.split("\n") if language_of(path)]))
+    for message in parts:
+        next(parts)
+        files = "\0".join(takewhile(bool, parts))[1:].split("\0")  # also takes the nothing of the next commit
+        commits.append((message.strip()[:MAX_MESSAGE], [path for path in files if language_of(path)]))
     return commits
 
 
